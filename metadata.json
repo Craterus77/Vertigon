@@ -1,0 +1,9 @@
+{
+  "name": "CottonStem AI - Vascular Wilt & Disease Diagnostics",
+  "description": "Automated computer vision and pathological analysis of cotton stem cuts to quantify Verticillium Wilt, Fusarium Wilt, and vascular necrosis severity using the Vascular Browning Index (VBI).",
+  "requestFramePermissions": [
+    "camera",
+    "geolocation"
+  ],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
