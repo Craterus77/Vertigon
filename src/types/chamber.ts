@@ -12,6 +12,18 @@ export interface PhoneSensorProfile {
   chamberType: 'standard_35mm' | 'macro_dual_baffle' | 'clip_universal';
   calibratedAt: string;
   isActive: boolean;
+  /** True only when the white point was sampled from a live camera frame (not simulated). */
+  isMeasured?: boolean;
+}
+
+/**
+ * Returns the profile whose gains should be applied to user-captured images,
+ * or null when there is no real (camera-measured) calibration to apply.
+ * The default profile and simulated calibrations are never applied.
+ */
+export function getAppliedSensorProfile(profile: PhoneSensorProfile | null | undefined): PhoneSensorProfile | null {
+  if (!profile || !profile.isActive || !profile.isMeasured) return null;
+  return profile;
 }
 
 export interface ChamberSpec {

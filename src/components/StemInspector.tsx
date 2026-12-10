@@ -24,7 +24,7 @@ import {
   StemSampleRecord,
   StemColorAnalysis
 } from '../types/stem';
-import { PhoneSensorProfile, DEFAULT_SENSOR_PROFILE } from '../types/chamber';
+import { PhoneSensorProfile, getAppliedSensorProfile } from '../types/chamber';
 import { CottonCvProcessor, DEFAULT_CALIBRATION } from '../utils/stemCvEngine';
 import { getPresetStemSamples, PresetStemSample } from '../data/presetSamples';
 import { CalibrationDrawer } from './CalibrationDrawer';
@@ -36,12 +36,16 @@ interface StemInspectorProps {
   onSaveToSurvey: (sample: StemSampleRecord) => void;
   isAiReady: boolean;
   inspectedSample?: StemSampleRecord | null;
+  sensorProfile: PhoneSensorProfile;
+  onSaveSensorProfile: (profile: PhoneSensorProfile) => void;
 }
 
 export const StemInspector: React.FC<StemInspectorProps> = ({
   onSaveToSurvey,
   isAiReady,
-  inspectedSample
+  inspectedSample,
+  sensorProfile,
+  onSaveSensorProfile
 }) => {
   // Samples & selection
   const presets = getPresetStemSamples();
@@ -64,18 +68,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
   const [isProcessingCv, setIsProcessingCv] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'annotated' | 'original' | 'heatmap' | 'xylem' | 'lesion'>('annotated');
 
-  // Phone Sensor & 3D Chamber Profile
-  const [sensorProfile, setSensorProfile] = useState<PhoneSensorProfile>(() => {
-    const saved = localStorage.getItem('cotton_phone_sensor_profile');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        // fallback
-      }
-    }
-    return DEFAULT_SENSOR_PROFILE;
-  });
+  // Phone Sensor & 3D Chamber Profile (state lives in App so all views share it)
   const [isChamberModalOpen, setIsChamberModalOpen] = useState(false);
 
   // AI Pathology analysis state
@@ -90,10 +83,11 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleSaveSensorProfile = (newProfile: PhoneSensorProfile) => {
-    setSensorProfile(newProfile);
-    localStorage.setItem('cotton_phone_sensor_profile', JSON.stringify(newProfile));
-  };
+  const handleSaveSensorProfile = onSaveSensorProfile;
+
+  // White-balance gains apply only to the user's own images, never to bundled reference samples
+  const isUserImage = !presets.some((p) => p.id === selectedPresetId);
+  const appliedProfile = isUserImage ? getAppliedSensorProfile(sensorProfile) : null;
 
   // Load initial real stem preset (unless an inspected sample is already queued)
   useEffect(() => {
@@ -138,7 +132,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     img.crossOrigin = 'anonymous';
     img.onload = async () => {
       try {
-        const result = await CottonCvProcessor.analyzeImage(img, cvConfig);
+        const result = await CottonCvProcessor.analyzeImage(img, cvConfig, appliedProfile);
         if (isMounted) {
           setCvMetrics(result.metrics);
           setMasks(result.masks);
@@ -155,7 +149,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [currentImageSrc, cvConfig]);
+  }, [currentImageSrc, cvConfig, appliedProfile]);
 
   // Handle Preset Selection
   const handleSelectPreset = (preset: PresetStemSample) => {
@@ -332,37 +326,38 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
       {/* 1. Preset Stem Samples Bar */}
       <div>
-        <div className="flex items-center justify-between mb-3">
-          <div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
+          <div className="min-w-0">
             <h2 className="text-base font-bold text-slate-900">Reference Stem Cut Samples</h2>
             <p className="text-xs text-slate-500">
               Select standard pathological cuts to test vascular browning detection or load field samples.
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setIsChamberModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 shadow-2xs transition-colors"
-            >
-              <Box className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Chamber &amp; Disc Calibrate</span>
-            </button>
+          {/* Capture actions first; on phones they span the width as large tap targets */}
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setIsCameraOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-1.5 rounded-lg border border-emerald-600 bg-emerald-600 text-sm sm:text-xs font-semibold text-white hover:bg-emerald-500 shadow-xs transition-colors"
             >
-              <Camera className="w-3.5 h-3.5 text-slate-600" />
+              <Camera className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               <span>Camera</span>
             </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-1.5 rounded-lg border border-slate-300 bg-white text-sm sm:text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs transition-colors"
             >
-              <Upload className="w-3.5 h-3.5 text-slate-600" />
+              <Upload className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-600" />
               <span>Upload Cut</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsChamberModalOpen(true)}
+              className="col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 shadow-2xs transition-colors whitespace-nowrap"
+            >
+              <Box className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Chamber &amp; Disc Calibrate</span>
             </button>
             <input
               ref={fileInputRef}
@@ -374,8 +369,8 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
           </div>
         </div>
 
-        {/* Preset sample cards horizontal list */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+        {/* Preset sample cards: swipeable strip on phones, grid from sm up */}
+        <div className="flex gap-3 overflow-x-auto snap-x snap-mandatory pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 sm:pb-0 sm:overflow-visible sm:grid sm:grid-cols-4 lg:grid-cols-7">
           {presets.map((preset) => {
             const isSelected = selectedPresetId === preset.id;
             return (
@@ -383,7 +378,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                 key={preset.id}
                 type="button"
                 onClick={() => handleSelectPreset(preset)}
-                className={`text-left p-2.5 rounded-xl border transition-all ${
+                className={`w-28 shrink-0 snap-start sm:w-auto text-left p-2.5 rounded-xl border transition-all ${
                   isSelected
                     ? 'border-emerald-600 bg-emerald-50/40 shadow-xs ring-1 ring-emerald-600'
                     : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
@@ -418,7 +413,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
             {/* Viewport Control Bar */}
             <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/60">
               {/* View Mode Segmented Tabs */}
-              <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+              <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg max-w-full overflow-x-auto [&>button]:whitespace-nowrap [&>button]:shrink-0">
                 <button
                   type="button"
                   onClick={() => setViewMode('annotated')}
@@ -575,8 +570,9 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
         <div className="lg:col-span-5 space-y-6">
           {/* Severity & Presumptive Verdict Card */}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
-            <div className="flex items-start justify-between">
-              <div>
+            {/* Grade badge sits above the heading so long diagnoses never collide with it */}
+            <div className="flex flex-col-reverse items-start gap-2">
+              <div className="min-w-0">
                 <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
                   Computer Vision Diagnostic Verdict
                 </span>
@@ -584,7 +580,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                   {cvMetrics?.presumptiveDiagnosis || 'Analyzing Stem Cut...'}
                 </h3>
               </div>
-              <div className={`px-3 py-1 rounded-full text-xs font-bold border ${gradeInfo.tone}`}>
+              <div className={`shrink-0 px-3 py-1 rounded-full text-xs font-bold border whitespace-nowrap ${gradeInfo.tone}`}>
                 {gradeInfo.label}
               </div>
             </div>

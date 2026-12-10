@@ -4,6 +4,7 @@
  */
 
 import { CvCalibrationConfig, CvMasks, StemCvMetrics, StemColorAnalysis } from '../types/stem';
+import { PhoneSensorProfile } from '../types/chamber';
 import {
   rgbToCielab,
   createHistogramCollection,
@@ -58,7 +59,8 @@ export class CottonCvProcessor {
    */
   public static async analyzeImage(
     imgElement: HTMLImageElement,
-    config: CvCalibrationConfig = DEFAULT_CALIBRATION
+    config: CvCalibrationConfig = DEFAULT_CALIBRATION,
+    sensorProfile?: PhoneSensorProfile | null
   ): Promise<{ metrics: StemCvMetrics; masks: CvMasks; colorAnalysis: StemColorAnalysis }> {
     const startTime = performance.now();
 
@@ -91,8 +93,21 @@ export class CottonCvProcessor {
     const frameData = ctx.getImageData(0, 0, size, size);
     const pixels = frameData.data;
 
-    // 2. Identify Stem Boundary (Center & Radius) using adaptive foreground detection
-    const { cx, cy, radius, detected, bgMode } = this.findStemCenterAndRadius(pixels, size, size);
+    // 1b. Apply measured white-balance gains from the user's chamber calibration
+    if (sensorProfile) {
+      this.applyWhiteBalance(pixels, sensorProfile.gainMultipliers);
+    }
+
+    // 2. Identify Stem Boundary (Center & Radius) using adaptive foreground detection.
+    // Pass the drawn image rectangle so letterbox bars around non-square photos
+    // are not mistaken for a transparent cut-out background.
+    const imageRect = {
+      x: Math.round(offsetX),
+      y: Math.round(offsetY),
+      w: Math.round(drawW),
+      h: Math.round(drawH)
+    };
+    const { cx, cy, radius, detected, bgMode } = this.findStemCenterAndRadius(pixels, size, size, imageRect);
 
     // Build clean display ImageData composited on dark laboratory slate (#0f172a)
     const displayFrame = ctx.createImageData(size, size);
@@ -484,17 +499,43 @@ export class CottonCvProcessor {
    * Identifies circular/elliptical stem cross-section within the frame.
    * Adapts to transparent cutouts, white calibration backdrops, or dark chamber backgrounds.
    */
+  /**
+   * Multiplies each pixel's R, G, B by the white-balance gains measured
+   * against the chamber's white reference disc. Alpha is left untouched.
+   */
+  private static applyWhiteBalance(
+    pixels: Uint8ClampedArray,
+    gains: [number, number, number]
+  ): void {
+    const [gR, gG, gB] = gains;
+    if (![gR, gG, gB].every((g) => Number.isFinite(g) && g > 0)) return;
+    if (gR === 1 && gG === 1 && gB === 1) return;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] === 0) continue;
+      // Uint8ClampedArray clamps to 0-255 and rounds on assignment
+      pixels[i] = pixels[i] * gR;
+      pixels[i + 1] = pixels[i + 1] * gG;
+      pixels[i + 2] = pixels[i + 2] * gB;
+    }
+  }
+
   private static findStemCenterAndRadius(
     pixels: Uint8ClampedArray,
     width: number,
-    height: number
+    height: number,
+    imageRect: { x: number; y: number; w: number; h: number } = { x: 0, y: 0, w: width, h: height }
   ): { cx: number; cy: number; radius: number; detected: boolean; bgMode: 'alpha' | 'white' | 'dark' } {
-    // Sample 4 corners to identify background mode
+    // Sample the 4 corners of the drawn image (not the canvas) to identify background mode.
+    // Canvas corners fall in the transparent letterbox bars for non-square photos.
+    const left = Math.min(width - 1, imageRect.x + 4);
+    const top = Math.min(height - 1, imageRect.y + 4);
+    const right = Math.max(0, imageRect.x + imageRect.w - 5);
+    const bottom = Math.max(0, imageRect.y + imageRect.h - 5);
     const corners = [
-      [4, 4],
-      [width - 5, 4],
-      [4, height - 5],
-      [width - 5, height - 5]
+      [left, top],
+      [right, top],
+      [left, bottom],
+      [right, bottom]
     ];
     let transparentCorners = 0;
     let whiteCorners = 0;
@@ -565,7 +606,8 @@ export class CottonCvProcessor {
     }
 
     if (count < 200) {
-      return { cx: Math.round(width / 2), cy: Math.round(height / 2), radius: Math.round(width * 0.36), detected: true, bgMode };
+      // Too little bright tissue to locate a stem (blank, black or badly underexposed frame)
+      return { cx: Math.round(width / 2), cy: Math.round(height / 2), radius: Math.round(width * 0.36), detected: false, bgMode };
     }
 
     const cx = Math.round(sumX / count);

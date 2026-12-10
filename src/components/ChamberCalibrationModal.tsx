@@ -58,6 +58,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
     }
 
     let active = true;
+    let openedStream: MediaStream | null = null;
     navigator.mediaDevices
       ?.getUserMedia({
         video: {
@@ -71,11 +72,9 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
+        openedStream = stream;
+        // <video> only mounts once cameraStream is set; attached in the effect below
         setCameraStream(stream);
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play();
-        }
       })
       .catch((err) => {
         console.warn('Camera sensor error in calibration:', err);
@@ -84,11 +83,22 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
 
     return () => {
       active = false;
-      if (cameraStream) {
-        cameraStream.getTracks().forEach((t) => t.stop());
+      // Stop the stream this effect opened (the state value captured here would be stale)
+      if (openedStream) {
+        openedStream.getTracks().forEach((t) => t.stop());
       }
     };
   }, [isOpen, activeTab]);
+
+  // Attach the live stream once the <video> element is mounted
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !cameraStream) return;
+    if (video.srcObject !== cameraStream) {
+      video.srcObject = cameraStream;
+    }
+    video.play().catch((err) => console.warn('Calibration video playback error:', err));
+  }, [cameraStream]);
 
   if (!isOpen) return null;
 
@@ -100,6 +110,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
       let r = 244;
       let g = 246;
       let b = 240;
+      let sampledFromCamera = false;
 
       // If live camera is available, sample real pixels from center
       if (videoRef.current && videoRef.current.videoWidth > 0) {
@@ -131,6 +142,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
               r = Math.min(254, Math.max(120, Math.round(sumR / count)));
               g = Math.min(254, Math.max(120, Math.round(sumG / count)));
               b = Math.min(254, Math.max(120, Math.round(sumB / count)));
+              sampledFromCamera = true;
             }
           }
         } catch (e) {
@@ -175,7 +187,8 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
         luxUniformityScore: 98.6,
         chamberType: 'standard_35mm',
         calibratedAt: new Date().toISOString(),
-        isActive: true
+        isActive: true,
+        isMeasured: sampledFromCamera
       };
 
       onSaveProfile(newProfile);

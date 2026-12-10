@@ -27,11 +27,18 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     }
 
     let activeStream: MediaStream | null = null;
+    let cancelled = false;
     setIsInitializing(true);
     setErrorMsg(null);
 
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setErrorMsg('Camera is not available in this browser. Please upload a photo instead.');
+      setIsInitializing(false);
+      return;
+    }
+
     navigator.mediaDevices
-      ?.getUserMedia({
+      .getUserMedia({
         video: {
           facingMode: { ideal: 'environment' },
           width: { ideal: 1280 },
@@ -40,42 +47,61 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
         audio: false
       })
       .then((mediaStream) => {
-        activeStream = mediaStream;
-        setStream(mediaStream);
-        if (videoRef.current) {
-          videoRef.current.srcObject = mediaStream;
-          videoRef.current.play();
+        if (cancelled) {
+          mediaStream.getTracks().forEach((track) => track.stop());
+          return;
         }
+        activeStream = mediaStream;
+        // The <video> element is only mounted once initialisation finishes,
+        // so the stream is attached in the effect below rather than here.
+        setStream(mediaStream);
         setIsInitializing(false);
       })
       .catch((err) => {
+        if (cancelled) return;
         console.error('Camera access error:', err);
         setErrorMsg('Unable to access camera. Please allow camera permissions or upload a photo.');
         setIsInitializing(false);
       });
 
     return () => {
+      cancelled = true;
       if (activeStream) {
         activeStream.getTracks().forEach((track) => track.stop());
       }
     };
   }, [isOpen]);
 
+  // Attach the live stream once the <video> element is mounted
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !stream || isInitializing || errorMsg) return;
+    if (video.srcObject !== stream) {
+      video.srcObject = stream;
+    }
+    video.play().catch((err) => console.warn('Video playback error:', err));
+  }, [stream, isInitializing, errorMsg]);
+
   if (!isOpen) return null;
 
   const handleSnap = () => {
     if (!videoRef.current) return;
     const video = videoRef.current;
+    // No frame yet (stream still starting): ignore the press rather than save a blank image
+    if (!video.videoWidth || !video.videoHeight) {
+      console.warn('Capture ignored: camera has not produced a frame yet.');
+      return;
+    }
     const canvas = document.createElement('canvas');
     // Crop a square region centered on video
-    const minDim = Math.min(video.videoWidth || 640, video.videoHeight || 640);
+    const minDim = Math.min(video.videoWidth, video.videoHeight);
     canvas.width = minDim;
     canvas.height = minDim;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const sx = ((video.videoWidth || 640) - minDim) / 2;
-    const sy = ((video.videoHeight || 640) - minDim) / 2;
+    const sx = (video.videoWidth - minDim) / 2;
+    const sy = (video.videoHeight - minDim) / 2;
 
     ctx.drawImage(video, sx, sy, minDim, minDim, 0, 0, minDim, minDim);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
