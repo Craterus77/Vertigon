@@ -4,6 +4,7 @@
  */
 
 import { CvCalibrationConfig, CvMasks, StemCvMetrics, StemColorAnalysis } from '../types/stem';
+import { PhoneSensorProfile } from '../types/chamber';
 import {
   rgbToCielab,
   createHistogramCollection,
@@ -58,7 +59,8 @@ export class CottonCvProcessor {
    */
   public static async analyzeImage(
     imgElement: HTMLImageElement,
-    config: CvCalibrationConfig = DEFAULT_CALIBRATION
+    config: CvCalibrationConfig = DEFAULT_CALIBRATION,
+    sensorProfile?: PhoneSensorProfile
   ): Promise<{ metrics: StemCvMetrics; masks: CvMasks; colorAnalysis: StemColorAnalysis }> {
     const startTime = performance.now();
 
@@ -71,7 +73,7 @@ export class CottonCvProcessor {
     if (!ctx) throw new Error('Failed to get 2D canvas context');
 
     // Draw scaled image centered on transparent canvas first so alpha & white backgrounds are preserved
-    const aspect = imgElement.naturalWidth / imgElement.naturalHeight;
+    const aspect = imgElement.naturalWidth / Math.max(1, imgElement.naturalHeight);
     let drawW = size;
     let drawH = size;
     let offsetX = 0;
@@ -91,8 +93,34 @@ export class CottonCvProcessor {
     const frameData = ctx.getImageData(0, 0, size, size);
     const pixels = frameData.data;
 
+    // Determine whether measured optical white-balance gains should be applied
+    const calibrationApplied = Boolean(
+      sensorProfile?.isActive &&
+        sensorProfile.source === 'camera_measured' &&
+        sensorProfile.gainMultipliers.length === 3
+    );
+    const [gainR, gainG, gainB] = calibrationApplied
+      ? sensorProfile!.gainMultipliers
+      : [1.0, 1.0, 1.0];
+
     // 2. Identify Stem Boundary (Center & Radius) using adaptive foreground detection
-    const { cx, cy, radius, detected, bgMode } = this.findStemCenterAndRadius(pixels, size, size);
+    const { cx, cy, radius, detected, bgMode, lumSpread } = this.findStemCenterAndRadius(pixels, size, size);
+
+    // Apply white-reference chromatic adaptation gains to foreground pixels before segmentation & visualization
+    if (calibrationApplied && (gainR !== 1.0 || gainG !== 1.0 || gainB !== 1.0)) {
+      for (let i = 0; i < pixels.length; i += 4) {
+        const a = pixels[i + 3];
+        const r = pixels[i];
+        const g = pixels[i + 1];
+        const b = pixels[i + 2];
+        const isBg = a < 128 || (bgMode === 'white' && r > 232 && g > 232 && b > 232);
+        if (!isBg) {
+          pixels[i] = Math.min(255, Math.max(0, Math.round(r * gainR)));
+          pixels[i + 1] = Math.min(255, Math.max(0, Math.round(g * gainG)));
+          pixels[i + 2] = Math.min(255, Math.max(0, Math.round(b * gainB)));
+        }
+      }
+    }
 
     // Build clean display ImageData composited on dark laboratory slate (#0f172a)
     const displayFrame = ctx.createImageData(size, size);
@@ -117,6 +145,8 @@ export class CottonCvProcessor {
     }
 
     if (!detected || radius < 35) {
+      ctx.putImageData(displayFrame, 0, 0);
+      const scaleIsAssumed = !(config.referenceDiameterMm && config.referenceDiameterMm > 0);
       const fallbackMetrics: StemCvMetrics = {
         stemDetected: false,
         center: { x: size / 2, y: size / 2, radius: 0 },
@@ -130,9 +160,11 @@ export class CottonCvProcessor {
         pithInvasionRatio: 0,
         concentricityScore: 0,
         fleckClusterCount: 0,
-        presumptiveDiagnosis: 'Undetected: Cut stem not detected. Center stem cut and ensure contrast.',
+        presumptiveDiagnosis: 'Undetected: Valid stem cross-section boundary not found.',
         confidence: 0,
         estimatedDiameterMm: 0,
+        scaleIsAssumed,
+        calibrationApplied,
         occludedAreaMm2: 0,
         executionTimeMs: Math.round(performance.now() - startTime)
       };
@@ -153,7 +185,7 @@ export class CottonCvProcessor {
           necroticHistograms: emptyHisto,
           clusters: [],
           healthyVsNecroticRatio: {
-            healthyPercentage: 100,
+            healthyPercentage: 0,
             necroticPercentage: 0,
             intermediatePercentage: 0
           }
@@ -281,26 +313,37 @@ export class CottonCvProcessor {
     }
     const concentricityScore = Math.min(1.0, nonZeroSectors / 10);
 
-    // Differential Diagnosis Heuristic
+    // Differential Diagnosis Heuristic & Signal-Based Heuristic Score (uncalibrated heuristic pending lab PCR validation)
+    const contrastFactor = Math.min(1.0, Math.max(0.4, lumSpread / 120));
+    const sampleSizeFactor = Math.min(1.0, xylemPx / 18000);
+    const computeHeuristicScore = (margin: number) =>
+      Math.round(Math.min(0.96, Math.max(0.55, 0.62 + 0.16 * contrastFactor + 0.10 * sampleSizeFactor + 0.08 * margin)) * 100) / 100;
+
     let diagnosis = 'Healthy (No Vascular Discoloration)';
-    let confidence = 0.95;
+    let confidence = computeHeuristicScore(0.8);
 
     if (roundedBrowning < 2.0 && pithInvasionRatio < 0.08) {
       diagnosis = 'Healthy (Clean Vascular Cylinder)';
-      confidence = 0.94;
+      const cleanMargin = 1 - Math.max(roundedBrowning / 2.0, pithInvasionRatio / 0.08);
+      confidence = computeHeuristicScore(Math.max(0.1, cleanMargin));
     } else if (pithInvasionRatio > 0.42 || (severityGrade >= 4 && pithInvasionRatio > 0.30)) {
       diagnosis = 'Suspected Fusarium Wilt (Pith Core Discoloration Present)';
-      confidence = 0.86;
+      const pithMargin = Math.min(1, (pithInvasionRatio - 0.30) / 0.40);
+      confidence = computeHeuristicScore(Math.max(0.1, pithMargin));
     } else if (concentricityScore >= 0.4 || roundedBrowning >= 5.0) {
       diagnosis = 'Suspected Verticillium Wilt (Concentric Vascular Ring Occlusion)';
-      confidence = 0.89;
+      const ringMargin = Math.min(1, Math.max((concentricityScore - 0.4) / 0.6, (roundedBrowning - 5.0) / 40.0));
+      confidence = computeHeuristicScore(Math.max(0.1, ringMargin));
     } else {
       diagnosis = 'Trace Vascular Flecking (Early Verticillium or Physical Stress)';
-      confidence = 0.78;
+      confidence = computeHeuristicScore(0.25);
     }
 
-    // Physical measurement conversion (assuming standard 14mm cotyledonary diameter)
-    const mmPerPixel = 14.0 / (radius * 2);
+    // Physical measurement conversion (uses user-supplied diameter if provided, otherwise explicitly marked assumed 14.0mm scale)
+    const hasMeasuredDiameter = Boolean(config.referenceDiameterMm && config.referenceDiameterMm > 0);
+    const targetDiameterMm = hasMeasuredDiameter ? config.referenceDiameterMm! : 14.0;
+    const scaleIsAssumed = !hasMeasuredDiameter;
+    const mmPerPixel = targetDiameterMm / (radius * 2);
     const occludedMm2 = Math.round(discoloredXylemPx * (mmPerPixel * mmPerPixel) * 10) / 10;
 
     // 6. Generate Annotated Overlay Canvas
@@ -401,16 +444,21 @@ export class CottonCvProcessor {
     hCtx.fillStyle = '#0f172a';
     hCtx.fillRect(0, 0, size, size);
 
-    // Draw blurred lesion points to form smooth thermal gradient
-    hCtx.filter = 'blur(10px)';
-    hCtx.fillStyle = '#ef4444';
+    // Draw lesion points to scratch canvas first, then apply blur filter ONCE for instant rendering
+    const heatPointsCanvas = document.createElement('canvas');
+    heatPointsCanvas.width = size;
+    heatPointsCanvas.height = size;
+    const hpCtx = heatPointsCanvas.getContext('2d')!;
+    hpCtx.fillStyle = '#ef4444';
     for (let y = 0; y < size; y += 4) {
       for (let x = 0; x < size; x += 4) {
         if (isDiscolored[y * size + x]) {
-          hCtx.fillRect(x - 2, y - 2, 8, 8);
+          hpCtx.fillRect(x - 2, y - 2, 8, 8);
         }
       }
     }
+    hCtx.filter = 'blur(10px)';
+    hCtx.drawImage(heatPointsCanvas, 0, 0);
     hCtx.filter = 'none';
 
     // Outline stem boundary on heatmap
@@ -435,7 +483,9 @@ export class CottonCvProcessor {
       fleckClusterCount: nonZeroSectors,
       presumptiveDiagnosis: diagnosis,
       confidence,
-      estimatedDiameterMm: 14.0,
+      estimatedDiameterMm: targetDiameterMm,
+      scaleIsAssumed,
+      calibrationApplied,
       occludedAreaMm2: occludedMm2,
       executionTimeMs: Math.round(performance.now() - startTime)
     };
@@ -482,13 +532,13 @@ export class CottonCvProcessor {
 
   /**
    * Identifies circular/elliptical stem cross-section within the frame.
-   * Adapts to transparent cutouts, white calibration backdrops, or dark chamber backgrounds.
+   * Rejects uniform, blank, or missing-boundary inputs instead of fabricating positive detections.
    */
   private static findStemCenterAndRadius(
     pixels: Uint8ClampedArray,
     width: number,
     height: number
-  ): { cx: number; cy: number; radius: number; detected: boolean; bgMode: 'alpha' | 'white' | 'dark' } {
+  ): { cx: number; cy: number; radius: number; detected: boolean; bgMode: 'alpha' | 'white' | 'dark'; lumSpread: number } {
     // Sample 4 corners to identify background mode
     const corners = [
       [4, 4],
@@ -513,6 +563,8 @@ export class CottonCvProcessor {
       let minY = height;
       let maxY = 0;
       let fgCount = 0;
+      let minLum = 255;
+      let maxLum = 0;
 
       for (let y = 0; y < height; y += 2) {
         for (let x = 0; x < width; x += 2) {
@@ -533,29 +585,49 @@ export class CottonCvProcessor {
             if (x > maxX) maxX = x;
             if (y < minY) minY = y;
             if (y > maxY) maxY = y;
+            const lum = (r + g + b) / 3;
+            if (lum < minLum) minLum = lum;
+            if (lum > maxLum) maxLum = lum;
           }
         }
       }
 
-      if (fgCount < 150 || maxX <= minX || maxY <= minY) {
-        return { cx: Math.round(width / 2), cy: Math.round(height / 2), radius: Math.round(width * 0.36), detected: false, bgMode };
+      const lumSpread = maxLum - minLum;
+      const bw = maxX - minX;
+      const bh = maxY - minY;
+      if (fgCount < 250 || bw < 40 || bh < 40 || lumSpread < 18) {
+        return { cx: Math.round(width / 2), cy: Math.round(height / 2), radius: 0, detected: false, bgMode, lumSpread };
+      }
+
+      const aspectRatio = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
+      const diskAreaApprox = Math.PI * (bw / 2) * (bh / 2);
+      const fillRatio = (fgCount * 4) / Math.max(1, diskAreaApprox);
+      if (aspectRatio > 2.2 || fillRatio < 0.35) {
+        return { cx: Math.round(width / 2), cy: Math.round(height / 2), radius: 0, detected: false, bgMode, lumSpread };
       }
 
       const cx = Math.round((minX + maxX) / 2);
       const cy = Math.round((minY + maxY) / 2);
-      const radius = Math.round((maxX - minX + (maxY - minY)) / 4);
-      return { cx, cy, radius: Math.max(40, Math.min(width * 0.48, radius)), detected: true, bgMode };
+      const radius = Math.round((bw + bh) / 4);
+      if (radius < 35) {
+        return { cx, cy, radius: 0, detected: false, bgMode, lumSpread };
+      }
+      return { cx, cy, radius: Math.min(Math.round(width * 0.48), radius), detected: true, bgMode, lumSpread };
     }
 
-    // Dark chamber mode fallback: find bright stem interior against dark enclosure
+    // Dark chamber mode: locate luminous stem disc surrounded by darker enclosure boundary
     let sumX = 0;
     let sumY = 0;
     let count = 0;
+    let minLum = 255;
+    let maxLum = 0;
 
     for (let y = 15; y < height - 15; y += 3) {
       for (let x = 15; x < width - 15; x += 3) {
         const idx = (y * width + x) * 4;
         const lum = (pixels[idx] + pixels[idx + 1] + pixels[idx + 2]) / 3;
+        if (lum < minLum) minLum = lum;
+        if (lum > maxLum) maxLum = lum;
         if (lum > 70) {
           sumX += x;
           sumY += y;
@@ -564,8 +636,10 @@ export class CottonCvProcessor {
       }
     }
 
-    if (count < 200) {
-      return { cx: Math.round(width / 2), cy: Math.round(height / 2), radius: Math.round(width * 0.36), detected: true, bgMode };
+    const lumSpread = maxLum - minLum;
+    // Reject completely dark, empty, or uniform flat frames
+    if (count < 200 || lumSpread < 22) {
+      return { cx: Math.round(width / 2), cy: Math.round(height / 2), radius: 0, detected: false, bgMode, lumSpread };
     }
 
     const cx = Math.round(sumX / count);
@@ -593,17 +667,23 @@ export class CottonCvProcessor {
       if (edgeR > 20) radialDistances.push(edgeR);
     }
 
-    const avgRadius =
-      radialDistances.length > 4
-        ? Math.round(radialDistances.reduce((a, b) => a + b, 0) / radialDistances.length)
-        : Math.round(width * 0.35);
+    // Require at least 6 radial boundary hits so flat/unbounded pale canvases are rejected
+    if (radialDistances.length < 6) {
+      return { cx, cy, radius: 0, detected: false, bgMode, lumSpread };
+    }
+
+    const avgRadius = Math.round(radialDistances.reduce((a, b) => a + b, 0) / radialDistances.length);
+    if (avgRadius < 35) {
+      return { cx, cy, radius: 0, detected: false, bgMode, lumSpread };
+    }
 
     return {
       cx,
       cy,
-      radius: Math.max(45, Math.min(width * 0.46, avgRadius)),
+      radius: Math.min(Math.round(width * 0.46), avgRadius),
       detected: true,
-      bgMode
+      bgMode,
+      lumSpread
     };
   }
 

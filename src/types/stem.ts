@@ -4,14 +4,15 @@
 
 export interface CvCalibrationConfig {
   sensitivity: number; // 0.5 - 2.0 (multiplier for color detection)
-  lumaDarknessCutoff: number; // 0 - 255 (L channel threshold)
+  lumaDarknessCutoff: number; // 0 - 100 (CIELAB L* threshold)
   hueMin: number; // 0 - 180 (HSV Hue lower bound for olive/tan/brown)
   hueMax: number; // 0 - 180 (HSV Hue upper bound)
   minSaturation: number; // 0 - 255
-  xylemInnerRatio: number; // default ~0.30 of radius (inner edge / pith boundary)
+  xylemInnerRatio: number; // default ~0.15 of radius (inner edge / pith boundary)
   xylemOuterRatio: number; // default ~0.88 of radius (outer edge / cortex boundary)
   contrastClip: number; // CLAHE emulation clip limit
   edgeRefinement: boolean;
+  referenceDiameterMm?: number; // optional physical stem diameter measured by caliper/collet
 }
 
 export interface StemCvMetrics {
@@ -28,8 +29,10 @@ export interface StemCvMetrics {
   concentricityScore: number; // 0.0 - 1.0 (uniformity along ring)
   fleckClusterCount: number;
   presumptiveDiagnosis: string;
-  confidence: number; // 0.0 - 1.0
-  estimatedDiameterMm: number; // derived using standard cotyledonary calibration (e.g. 10-18mm)
+  confidence: number; // 0.0 - 1.0 heuristic signal consistency score
+  estimatedDiameterMm: number; // 14.0 assumed default unless referenceDiameterMm supplied
+  scaleIsAssumed: boolean;
+  calibrationApplied: boolean;
   occludedAreaMm2: number;
   executionTimeMs: number;
 }
@@ -109,11 +112,14 @@ export interface AiPathologyReport {
   yieldRiskAssessment: string;
 }
 
+export type SampleOrigin = 'field_survey' | 'real_reference' | 'synthetic_demo';
+
 export interface StemSampleRecord {
   id: string;
   filename: string;
   thumbnailUrl: string;
   sourceImageUrl?: string;
+  sampleOrigin: SampleOrigin;
   timestamp: string;
   fieldId: string;
   cultivar: string;

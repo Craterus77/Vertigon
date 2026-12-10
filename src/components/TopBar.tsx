@@ -1,6 +1,8 @@
 import React from 'react';
 import { Microscope, Download, Sparkles, Box } from 'lucide-react';
 
+import { PhoneSensorProfile } from '../types/chamber';
+
 interface TopBarProps {
   activeTab: 'inspector' | 'batch' | 'epidemiology' | 'protocol';
   onSelectTab: (tab: 'inspector' | 'batch' | 'epidemiology' | 'protocol') => void;
@@ -8,6 +10,7 @@ interface TopBarProps {
   onOpenChamberModal?: () => void;
   hasBatchData: boolean;
   isAiReady: boolean;
+  sensorProfile?: PhoneSensorProfile;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -16,8 +19,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   onExportSurvey,
   onOpenChamberModal,
   hasBatchData,
-  isAiReady
+  isAiReady,
+  sensorProfile
 }) => {
+  const isCalibrated = Boolean(sensorProfile?.isActive && sensorProfile.source === 'camera_measured');
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
@@ -88,7 +93,11 @@ export const TopBar: React.FC<TopBarProps> = ({
               className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors whitespace-nowrap"
             >
               <Box className="w-3.5 h-3.5 text-emerald-600" />
-              <span>OptiDark Chamber (5200K)</span>
+              <span>
+                {isCalibrated
+                  ? `OptiDark (${sensorProfile!.colorTempKelvin}K Calibrated)`
+                  : 'OptiDark Chamber (Uncalibrated)'}
+              </span>
             </button>
           )}
 

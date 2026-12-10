@@ -226,6 +226,34 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
                 Excludes the outermost pigmented bark / periderm layer.
               </p>
             </div>
+
+            <div className="pt-2 border-t border-slate-100">
+              <div className="flex justify-between text-xs mb-1">
+                <span className="text-slate-600">Measured Stem Diameter (Optional)</span>
+                <span className="font-mono text-slate-900 font-semibold">
+                  {config.referenceDiameterMm ? `${config.referenceDiameterMm.toFixed(1)} mm` : 'Assumed 14.0 mm'}
+                </span>
+              </div>
+              <input
+                type="number"
+                min="4"
+                max="40"
+                step="0.5"
+                placeholder="Assumed 14.0 mm (enter caliper mm)"
+                value={config.referenceDiameterMm ?? ''}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  onChangeConfig({
+                    ...config,
+                    referenceDiameterMm: !isNaN(val) && val > 0 ? val : undefined
+                  });
+                }}
+                className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 text-xs text-slate-900 font-mono"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Leave blank to compute assumed-scale estimates (14.0 mm baseline), or enter caliper/collet diameter for calibrated mm² area.
+              </p>
+            </div>
           </div>
         </div>
 

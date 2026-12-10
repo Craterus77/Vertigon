@@ -25,16 +25,16 @@ export const EpidemiologyAnalytics: React.FC<EpidemiologyAnalyticsProps> = ({ sa
     else otherCount++;
   });
 
-  const total = samples.length || 1;
+  const total = samples.length;
   const validSamples = samples.filter((s) => s.cvMetrics.stemDetected);
   const meanGrade =
     validSamples.length > 0
       ? validSamples.reduce((acc, s) => acc + s.cvMetrics.severityGrade, 0) / validSamples.length
       : 0;
 
-  // Estimated yield loss model (agronomic empirical curve based on CRDC cotton research)
-  // Yield Loss % = 0.85 * (meanGrade^1.7)
-  const estimatedYieldLoss = Math.min(85, Math.round(0.85 * Math.pow(meanGrade, 1.75) * 10) / 10);
+  // Prototype heuristic yield estimate (unvalidated empirical formula: 0.85 * meanGrade^1.75)
+  const estimatedYieldLoss =
+    validSamples.length > 0 ? Math.min(85, Math.round(0.85 * Math.pow(meanGrade, 1.75) * 10) / 10) : 0;
 
   const gradeColors = [
     '#10b981', // 0: Emerald
@@ -45,12 +45,25 @@ export const EpidemiologyAnalytics: React.FC<EpidemiologyAnalyticsProps> = ({ sa
     '#b91c1c' // 5: Dark Red
   ];
 
+  const prevalentPathogenLabel =
+    total === 0
+      ? 'No Survey Data'
+      : verticilliumCount === 0 && fusariumCount === 0
+      ? otherCount > 0
+        ? 'Undifferentiated / Trace Stress'
+        : 'No Wilt Pathogens Detected'
+      : verticilliumCount > fusariumCount
+      ? 'Verticillium dahliae'
+      : fusariumCount > verticilliumCount
+      ? 'Fusarium oxysporum'
+      : 'Verticillium & Fusarium (Equal Incidence)';
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
       <div>
         <h2 className="text-xl font-bold text-slate-900">Field Epidemiology & Economic Impact</h2>
         <p className="text-xs text-slate-500 mt-1">
-          Population-level wilt incidence, severity distribution, and yield risk modeling across surveyed blocks.
+          Population-level wilt incidence, severity distribution, and heuristic yield risk modeling across surveyed blocks.
         </p>
       </div>
 
@@ -58,16 +71,16 @@ export const EpidemiologyAnalytics: React.FC<EpidemiologyAnalyticsProps> = ({ sa
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
           <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-            Forecasted Lint Yield Impact
+            Prototype Yield Impact Heuristic
           </span>
           <div className="flex items-baseline gap-2 mt-1">
             <span className="text-3xl font-bold font-mono text-rose-600 tabular-nums">
-              -{estimatedYieldLoss}%
+              {validSamples.length > 0 ? `-${estimatedYieldLoss}%` : '--'}
             </span>
-            <TrendingDown className="w-4 h-4 text-rose-500 inline-block" />
+            {validSamples.length > 0 && <TrendingDown className="w-4 h-4 text-rose-500 inline-block" />}
           </div>
           <span className="text-[11px] text-slate-500 mt-1 block">
-            Projected reduction in harvestable bolls vs uninfected baseline
+            Unvalidated prototype heuristic (0.85 × meanGrade^1.75); advisory estimate only
           </span>
         </div>
 
@@ -76,10 +89,12 @@ export const EpidemiologyAnalytics: React.FC<EpidemiologyAnalyticsProps> = ({ sa
             Prevalent Vascular Pathogen
           </span>
           <div className="text-xl font-bold text-slate-900 mt-1">
-            {verticilliumCount >= fusariumCount ? 'Verticillium dahliae' : 'Fusarium oxysporum'}
+            {prevalentPathogenLabel}
           </div>
           <span className="text-[11px] text-slate-500 mt-1 block">
-            {verticilliumCount} Verticillium vs {fusariumCount} Fusarium cases
+            {total === 0
+              ? 'Record field cuts or load reference samples to compute prevalence'
+              : `${verticilliumCount} Verticillium · ${fusariumCount} Fusarium · ${healthyCount} Clean`}
           </span>
         </div>
 
@@ -90,7 +105,11 @@ export const EpidemiologyAnalytics: React.FC<EpidemiologyAnalyticsProps> = ({ sa
           <div className="text-sm font-bold text-amber-700 mt-1 flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
             <span>
-              {meanGrade >= 2.0 ? 'Harvest Infected Blocks Last' : 'Standard Harvest Sequence'}
+              {total === 0
+                ? 'Awaiting Survey Observations'
+                : meanGrade >= 2.0
+                ? 'Harvest Infected Blocks Last'
+                : 'Standard Harvest Sequence'}
             </span>
           </div>
           <span className="text-[11px] text-slate-500 mt-1 block">
@@ -234,12 +253,25 @@ export const EpidemiologyAnalytics: React.FC<EpidemiologyAnalyticsProps> = ({ sa
           </div>
         </div>
 
-        {/* Spatial Grid */}
+        {/* Spatial Grid (actual recorded samples only; remaining stations unassigned) */}
         <div className="grid grid-cols-6 sm:grid-cols-8 gap-2.5 pt-2">
           {Array.from({ length: 24 }).map((_, idx) => {
-            // Seed a representative severity distribution across the field
-            const sample = samples[idx % samples.length];
-            const grade = sample ? sample.cvMetrics.severityGrade : idx % 4;
+            const sample = samples[idx];
+            if (!sample) {
+              return (
+                <div
+                  key={idx}
+                  className="p-3 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 text-slate-400 flex flex-col items-center justify-center text-center"
+                >
+                  <span className="text-[10px] font-mono opacity-60">P-{idx + 1}</span>
+                  <span className="text-sm font-bold font-mono">--</span>
+                  <span className="text-[9px] opacity-75">Unsampled</span>
+                </div>
+              );
+            }
+
+            const grade = sample.cvMetrics.severityGrade;
+            const vbi = sample.cvMetrics.browningPercentage;
 
             let cellBg = 'bg-emerald-100 text-emerald-900 border-emerald-300';
             if (grade === 1) cellBg = 'bg-lime-100 text-lime-900 border-lime-300';
@@ -251,11 +283,12 @@ export const EpidemiologyAnalytics: React.FC<EpidemiologyAnalyticsProps> = ({ sa
               <div
                 key={idx}
                 className={`p-3 rounded-xl border flex flex-col items-center justify-center text-center transition-transform hover:scale-105 cursor-pointer ${cellBg}`}
+                title={`${sample.filename} (${sample.fieldId})`}
               >
                 <span className="text-[10px] font-mono opacity-60">P-{idx + 1}</span>
                 <span className="text-sm font-bold font-mono">G{grade}</span>
                 <span className="text-[9px] opacity-75 truncate max-w-full">
-                  {grade === 0 ? 'Clean' : `VBI ${(grade * 18).toFixed(0)}%`}
+                  {grade === 0 ? 'Clean' : `VBI ${vbi.toFixed(0)}%`}
                 </span>
               </div>
             );

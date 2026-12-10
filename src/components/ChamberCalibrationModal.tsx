@@ -42,6 +42,17 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
   const [uniformity, setUniformity] = useState<number>(activeProfile.luxUniformityScore);
   const [deviceName, setDeviceName] = useState<string>(activeProfile.deviceName);
 
+  // Sync modal readouts whenever activeProfile or open state changes
+  useEffect(() => {
+    if (isOpen) {
+      setCurrentWhitePoint(activeProfile.whitePointRgb);
+      setCurrentGains(activeProfile.gainMultipliers);
+      setColorTemp(activeProfile.colorTempKelvin);
+      setUniformity(activeProfile.luxUniformityScore);
+      setDeviceName(activeProfile.deviceName);
+    }
+  }, [activeProfile, isOpen]);
+
   // Camera video ref for live calibration
   const videoRef = useRef<HTMLVideoElement>(null);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
@@ -58,6 +69,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
     }
 
     let active = true;
+    setCameraError(null);
     navigator.mediaDevices
       ?.getUserMedia({
         video: {
@@ -79,7 +91,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
       })
       .catch((err) => {
         console.warn('Camera sensor error in calibration:', err);
-        setCameraError('Camera access unavailable. Simulated sensor calibration active.');
+        setCameraError('Live camera unavailable. Real calibration requires camera access; preview mode will remain inactive.');
       });
 
     return () => {
@@ -92,16 +104,20 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
 
   if (!isOpen) return null;
 
-  // Run White Disc Calibration Sampling
+  const hasLiveCamera = Boolean(cameraStream && videoRef.current && videoRef.current.videoWidth > 0);
+
+  // Run White Disc Calibration Sampling (real camera vs explicit non-applied simulated preview)
   const handlePerformWhiteCalibration = () => {
     setIsCapturingWhite(true);
 
     setTimeout(() => {
-      let r = 244;
-      let g = 246;
-      let b = 240;
+      let r = 246;
+      let g = 248;
+      let b = 244;
+      let measuredUniformity = 0;
+      let measuredFromCamera = false;
 
-      // If live camera is available, sample real pixels from center
+      // If live camera is available, sample real pixels from center 120x120 ROI
       if (videoRef.current && videoRef.current.videoWidth > 0) {
         try {
           const video = videoRef.current;
@@ -110,38 +126,46 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
           canvas.height = 120;
           const ctx = canvas.getContext('2d');
           if (ctx) {
-            const sx = (video.videoWidth - 120) / 2;
-            const sy = (video.videoHeight - 120) / 2;
+            const sx = Math.max(0, (video.videoWidth - 120) / 2);
+            const sy = Math.max(0, (video.videoHeight - 120) / 2);
             ctx.drawImage(video, sx, sy, 120, 120, 0, 0, 120, 120);
             const imgData = ctx.getImageData(0, 0, 120, 120).data;
 
             let sumR = 0;
             let sumG = 0;
             let sumB = 0;
+            let sumLum = 0;
+            let sumLumSq = 0;
             let count = 0;
 
             for (let i = 0; i < imgData.length; i += 4) {
-              sumR += imgData[i];
-              sumG += imgData[i + 1];
-              sumB += imgData[i + 2];
+              const pr = imgData[i];
+              const pg = imgData[i + 1];
+              const pb = imgData[i + 2];
+              const lum = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb;
+              sumR += pr;
+              sumG += pg;
+              sumB += pb;
+              sumLum += lum;
+              sumLumSq += lum * lum;
               count++;
             }
 
             if (count > 0) {
-              r = Math.min(254, Math.max(120, Math.round(sumR / count)));
-              g = Math.min(254, Math.max(120, Math.round(sumG / count)));
-              b = Math.min(254, Math.max(120, Math.round(sumB / count)));
+              r = Math.min(254, Math.max(80, Math.round(sumR / count)));
+              g = Math.min(254, Math.max(80, Math.round(sumG / count)));
+              b = Math.min(254, Math.max(80, Math.round(sumB / count)));
+              const meanLum = sumLum / count;
+              const variance = Math.max(0, sumLumSq / count - meanLum * meanLum);
+              const stdDev = Math.sqrt(variance);
+              measuredUniformity =
+                meanLum > 1 ? Math.round(Math.max(0, Math.min(100, (1 - stdDev / meanLum) * 100)) * 10) / 10 : 0;
+              measuredFromCamera = true;
             }
           }
         } catch (e) {
           console.warn('Canvas sample error:', e);
         }
-      } else {
-        // High-precision chamber flash white point with slight device variance
-        const jitter = Math.random() * 4 - 2;
-        r = Math.round(246 + jitter);
-        g = Math.round(248 + jitter * 0.5);
-        b = Math.round(244 - jitter);
       }
 
       const whitePoint: [number, number, number] = [r, g, b];
@@ -157,32 +181,45 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
       const sumXYZ = X + Y + Z || 1;
       const x = X / sumXYZ;
       const yCoord = Y / sumXYZ;
-      const n = (x - 0.3320) / (0.1858 - yCoord);
+      const denom = 0.1858 - yCoord;
+      const n = Math.abs(denom) > 1e-4 ? (x - 0.3320) / denom : 0;
       const cct = Math.round(449 * Math.pow(n, 3) + 3525 * Math.pow(n, 2) + 6823.3 * n + 5520.33);
-      const clampedCct = Math.max(3800, Math.min(6800, isNaN(cct) ? 5300 : cct));
+      const clampedCct = Math.max(3800, Math.min(6800, isNaN(cct) ? 5500 : cct));
 
       setCurrentWhitePoint(whitePoint);
       setCurrentGains([gainR, gainG, gainB]);
       setColorTemp(clampedCct);
-      setUniformity(98.6);
+      setUniformity(measuredUniformity);
 
       const newProfile: PhoneSensorProfile = {
-        id: `profile-${Date.now()}`,
-        deviceName: deviceName || 'Smartphone Camera + Flash Chamber',
+        id: measuredFromCamera ? `profile-${Date.now()}` : 'simulated-preview',
+        deviceName: measuredFromCamera
+          ? 'Camera-Measured White Disc Profile (OptiDark)'
+          : 'Simulated Reference Preview (Not Applied to CV)',
         whitePointRgb: whitePoint,
         gainMultipliers: [gainR, gainG, gainB],
         colorTempKelvin: clampedCct,
-        luxUniformityScore: 98.6,
+        luxUniformityScore: measuredUniformity,
         chamberType: 'standard_35mm',
         calibratedAt: new Date().toISOString(),
-        isActive: true
+        source: measuredFromCamera ? 'camera_measured' : 'simulated_preview',
+        isActive: measuredFromCamera
       };
 
       onSaveProfile(newProfile);
       setIsCapturingWhite(false);
       setCalibratedSuccessfully(true);
       setTimeout(() => setCalibratedSuccessfully(false), 4000);
-    }, 900);
+    }, 600);
+  };
+
+  const handleResetToUnity = () => {
+    setCurrentWhitePoint(DEFAULT_SENSOR_PROFILE.whitePointRgb);
+    setCurrentGains(DEFAULT_SENSOR_PROFILE.gainMultipliers);
+    setColorTemp(DEFAULT_SENSOR_PROFILE.colorTempKelvin);
+    setUniformity(DEFAULT_SENSOR_PROFILE.luxUniformityScore);
+    setDeviceName(DEFAULT_SENSOR_PROFILE.deviceName);
+    onSaveProfile(DEFAULT_SENSOR_PROFILE);
   };
 
   const handleCopyCode = () => {
@@ -285,12 +322,31 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px] flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Calibrated Profile Active</span>
-                  </span>
+                  {activeProfile.isActive && activeProfile.source === 'camera_measured' ? (
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px] flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Measured Calibration Active</span>
+                    </span>
+                  ) : activeProfile.source === 'simulated_preview' ? (
+                    <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 font-semibold text-[11px] flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5" />
+                      <span>Simulated Preview Only (Inactive)</span>
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 font-semibold text-[11px] flex items-center gap-1">
+                      <Sliders className="w-3.5 h-3.5" />
+                      <span>Uncalibrated (1.0x Unity)</span>
+                    </span>
+                  )}
                 </div>
               </div>
+
+              {cameraError && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 flex items-center gap-2 text-xs">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>{cameraError}</span>
+                </div>
+              )}
 
               {/* Calibration Viewport / Reticle */}
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
@@ -381,27 +437,53 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
                         Chamber Uniformity
                       </span>
                       <span className="font-mono font-bold text-slate-900 text-sm block mt-0.5">
-                        {uniformity}%
+                        {uniformity > 0 ? `${uniformity}%` : 'Unmeasured'}
                       </span>
-                      <span className="text-[10px] text-slate-400">Baffle Lux Variance</span>
+                      <span className="text-[10px] text-slate-400">
+                        {uniformity > 0 ? 'Measured ROI Uniformity' : 'Requires live camera ROI'}
+                      </span>
                     </div>
                   </div>
 
-                  {/* Trigger Button */}
-                  <button
-                    type="button"
-                    onClick={handlePerformWhiteCalibration}
-                    disabled={isCapturingWhite}
-                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-xs transition-colors disabled:opacity-50"
-                  >
-                    <Sun className="w-4 h-4 text-amber-300" />
-                    <span>Trigger Flash &amp; Calibrate Sensor</span>
-                  </button>
+                  {/* Trigger & Reset Buttons */}
+                  <div className="flex flex-col gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePerformWhiteCalibration}
+                      disabled={isCapturingWhite}
+                      className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-xs transition-colors disabled:opacity-50"
+                    >
+                      <Sun className="w-4 h-4 text-amber-300" />
+                      <span>
+                        {hasLiveCamera
+                          ? 'Measure Live Camera White Disc & Apply Gains'
+                          : 'Preview Example White-Disc Gains (Simulated, Inactive)'}
+                      </span>
+                    </button>
+
+                    {activeProfile.source !== 'uncalibrated' && (
+                      <button
+                        type="button"
+                        onClick={handleResetToUnity}
+                        className="w-full px-4 py-2 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                      >
+                        Reset to Uncalibrated Unity [1.000 : 1.000 : 1.000]
+                      </button>
+                    )}
+                  </div>
 
                   {calibratedSuccessfully && (
-                    <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center gap-2 font-semibold text-xs">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>Sensor calibrated! Chromatic gains saved to device profile.</span>
+                    <div className={`p-2.5 rounded-lg border flex items-center gap-2 font-semibold text-xs ${
+                      activeProfile.isActive
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                    }`}>
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        {activeProfile.isActive
+                          ? 'Measured white-disc gains saved and actively applied to CV pixel pipeline.'
+                          : 'Simulated preview computed (gains NOT applied to real CV pipeline without camera calibration).'}
+                      </span>
                     </div>
                   )}
                 </div>

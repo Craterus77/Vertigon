@@ -13,6 +13,7 @@ import {
   Filter
 } from 'lucide-react';
 import { StemSampleRecord } from '../types/stem';
+import { PhoneSensorProfile } from '../types/chamber';
 import { CottonCvProcessor, DEFAULT_CALIBRATION } from '../utils/stemCvEngine';
 import { getPresetStemSamples } from '../data/presetSamples';
 
@@ -22,6 +23,7 @@ interface BatchScoutProps {
   onClearSamples: () => void;
   onSelectSampleForInspection: (sample: StemSampleRecord) => void;
   onExportCsv: () => void;
+  sensorProfile: PhoneSensorProfile;
 }
 
 export const BatchScout: React.FC<BatchScoutProps> = ({
@@ -29,7 +31,8 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
   onAddSamples,
   onClearSamples,
   onSelectSampleForInspection,
-  onExportCsv
+  onExportCsv,
+  sensorProfile
 }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -42,12 +45,12 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
   const [batchCultivar, setBatchCultivar] = useState('Sicot 748B3F');
   const [batchCutHeight, setBatchCutHeight] = useState('Cotyledonary node (2.5 cm)');
 
-  // Load standard field transect demo batch
-  const handleLoadDemoTransect = async () => {
+  // Load preset cuts (real reference stems only, or full set incl. synthetic differentials)
+  const handleLoadPresetsBatch = async (includeSynthetic: boolean) => {
     setIsProcessing(true);
     setProgress(10);
 
-    const presets = getPresetStemSamples();
+    const presets = getPresetStemSamples().filter((p) => includeSynthetic || p.isRealSample);
     const records: StemSampleRecord[] = [];
 
     for (let i = 0; i < presets.length; i++) {
@@ -63,13 +66,18 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
           img.src = p.dataUrl!;
         });
 
-        const { metrics, masks, colorAnalysis } = await CottonCvProcessor.analyzeImage(img, DEFAULT_CALIBRATION);
+        const { metrics, masks, colorAnalysis } = await CottonCvProcessor.analyzeImage(
+          img,
+          DEFAULT_CALIBRATION,
+          sensorProfile
+        );
 
         records.push({
-          id: `demo-transect-${p.id}-${Date.now()}-${i}`,
-          filename: p.isRealSample ? `${p.id}.png` : `transect_stem_${String(i + 1).padStart(2, '0')}.jpg`,
+          id: `${p.isRealSample ? 'real-ref' : 'demo-synth'}-${p.id}-${Date.now()}-${i}`,
+          filename: p.isRealSample ? `${p.id}.png` : `synthetic_${p.id}.jpg`,
           thumbnailUrl: masks.annotatedDataUrl,
           sourceImageUrl: p.dataUrl,
+          sampleOrigin: p.isRealSample ? 'real_reference' : 'synthetic_demo',
           timestamp: new Date(Date.now() - (presets.length - i) * 60000).toISOString(),
           fieldId: p.fieldId,
           cultivar: p.cultivar,
@@ -119,13 +127,18 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
           img.src = dataUrl;
         });
 
-        const { metrics, masks, colorAnalysis } = await CottonCvProcessor.analyzeImage(img, DEFAULT_CALIBRATION);
+        const { metrics, masks, colorAnalysis } = await CottonCvProcessor.analyzeImage(
+          img,
+          DEFAULT_CALIBRATION,
+          sensorProfile
+        );
 
         newRecords.push({
           id: `batch-${Date.now()}-${i}`,
           filename: file.name,
           thumbnailUrl: masks.annotatedDataUrl,
           sourceImageUrl: dataUrl,
+          sampleOrigin: 'field_survey',
           timestamp: new Date().toISOString(),
           fieldId: batchFieldId,
           cultivar: batchCultivar,
@@ -190,15 +203,24 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleLoadDemoTransect}
+            onClick={() => handleLoadPresetsBatch(false)}
             disabled={isProcessing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-2xs transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 shadow-2xs transition-colors"
           >
             <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Load Demo Field Transect</span>
+            <span>Process 5 Real Reference Cuts</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleLoadPresetsBatch(true)}
+            disabled={isProcessing}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50 shadow-2xs transition-colors"
+          >
+            <span>+ Load Synthetic Differentials</span>
           </button>
 
           <button
@@ -365,17 +387,27 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
           <div className="text-center py-16 px-4">
             <FileSpreadsheet className="w-12 h-12 mx-auto text-slate-300 mb-3" />
             <h3 className="text-base font-bold text-slate-800">No Stem Samples in Current Survey</h3>
-            <p className="text-xs text-slate-500 max-w-sm mx-auto mt-1 mb-4">
-              Click &quot;Load Demo Field Transect&quot; to test with authentic reference samples or upload photos from your field scouting.
+            <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 mb-5">
+              Real field surveys start clean without synthetic data. Upload cut photos from your field scouting, or batch-process the 5 uploaded real stem cuts.
             </p>
-            <button
-              type="button"
-              onClick={handleLoadDemoTransect}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Load 7 Demo Field Cuts</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleLoadPresetsBatch(false)}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Process 5 Real Stem Cuts</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-4 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold transition-colors"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Upload Field Photos</span>
+              </button>
+            </div>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -384,6 +416,7 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
                 <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[10px]">
                   <th className="py-3 px-4">Cut Preview</th>
                   <th className="py-3 px-4">Sample ID / Field</th>
+                  <th className="py-3 px-4">Origin</th>
                   <th className="py-3 px-4">Cut Elevation</th>
                   <th className="py-3 px-4 text-center">CRDC Grade</th>
                   <th className="py-3 px-4 text-right">VBI %</th>
@@ -401,6 +434,19 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
                   if (grade === 2) badgeTone = 'bg-amber-50 text-amber-800 border-amber-200';
                   if (grade === 3) badgeTone = 'bg-orange-50 text-orange-800 border-orange-200';
                   if (grade >= 4) badgeTone = 'bg-rose-50 text-rose-800 border-rose-200';
+
+                  const originLabel =
+                    sample.sampleOrigin === 'synthetic_demo'
+                      ? 'Synthetic Demo'
+                      : sample.sampleOrigin === 'real_reference'
+                      ? 'Real Ref Cut'
+                      : 'Field Survey';
+                  const originTone =
+                    sample.sampleOrigin === 'synthetic_demo'
+                      ? 'bg-purple-50 text-purple-700 border-purple-200'
+                      : sample.sampleOrigin === 'real_reference'
+                      ? 'bg-sky-50 text-sky-700 border-sky-200'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200';
 
                   return (
                     <tr
@@ -426,6 +472,12 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
                         </span>
                       </td>
 
+                      <td className="py-2.5 px-4">
+                        <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-semibold border ${originTone}`}>
+                          {originLabel}
+                        </span>
+                      </td>
+
                       <td className="py-2.5 px-4 text-slate-600">{sample.cutHeight}</td>
 
                       <td className="py-2.5 px-4 text-center">
@@ -443,7 +495,7 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
                           {sample.cvMetrics.presumptiveDiagnosis.split('(')[0]}
                         </span>
                         <span className="text-[10px] text-slate-500">
-                          Confidence: {Math.round(sample.cvMetrics.confidence * 100)}%
+                          Heuristic: {Math.round(sample.cvMetrics.confidence * 100)}%
                         </span>
                       </td>
 

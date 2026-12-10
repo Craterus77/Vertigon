@@ -24,7 +24,7 @@ import {
   StemSampleRecord,
   StemColorAnalysis
 } from '../types/stem';
-import { PhoneSensorProfile, DEFAULT_SENSOR_PROFILE } from '../types/chamber';
+import { PhoneSensorProfile } from '../types/chamber';
 import { CottonCvProcessor, DEFAULT_CALIBRATION } from '../utils/stemCvEngine';
 import { getPresetStemSamples, PresetStemSample } from '../data/presetSamples';
 import { CalibrationDrawer } from './CalibrationDrawer';
@@ -36,12 +36,16 @@ interface StemInspectorProps {
   onSaveToSurvey: (sample: StemSampleRecord) => void;
   isAiReady: boolean;
   inspectedSample?: StemSampleRecord | null;
+  sensorProfile: PhoneSensorProfile;
+  onSaveSensorProfile: (profile: PhoneSensorProfile) => void;
 }
 
 export const StemInspector: React.FC<StemInspectorProps> = ({
   onSaveToSurvey,
   isAiReady,
-  inspectedSample
+  inspectedSample,
+  sensorProfile,
+  onSaveSensorProfile
 }) => {
   // Samples & selection
   const presets = getPresetStemSamples();
@@ -54,6 +58,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
   const [cutHeight, setCutHeight] = useState<string>('Cotyledonary node (2.5 cm)');
   const [growthStage, setGrowthStage] = useState<string>('Peak Boll Fill');
   const [gpsCoords, setGpsCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [gpsError, setGpsError] = useState<string | null>(null);
   const [notes, setNotes] = useState<string>('');
 
   // CV Analysis state
@@ -64,18 +69,6 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
   const [isProcessingCv, setIsProcessingCv] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'annotated' | 'original' | 'heatmap' | 'xylem' | 'lesion'>('annotated');
 
-  // Phone Sensor & 3D Chamber Profile
-  const [sensorProfile, setSensorProfile] = useState<PhoneSensorProfile>(() => {
-    const saved = localStorage.getItem('cotton_phone_sensor_profile');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        // fallback
-      }
-    }
-    return DEFAULT_SENSOR_PROFILE;
-  });
   const [isChamberModalOpen, setIsChamberModalOpen] = useState(false);
 
   // AI Pathology analysis state
@@ -91,8 +84,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleSaveSensorProfile = (newProfile: PhoneSensorProfile) => {
-    setSensorProfile(newProfile);
-    localStorage.setItem('cotton_phone_sensor_profile', JSON.stringify(newProfile));
+    onSaveSensorProfile(newProfile);
   };
 
   // Load initial real stem preset (unless an inspected sample is already queued)
@@ -127,7 +119,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     setAiError(null);
   }, [inspectedSample]);
 
-  // Process CV whenever image or calibration config changes
+  // Process CV whenever image, calibration config, or sensor profile changes
   useEffect(() => {
     if (!currentImageSrc) return;
 
@@ -138,7 +130,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     img.crossOrigin = 'anonymous';
     img.onload = async () => {
       try {
-        const result = await CottonCvProcessor.analyzeImage(img, cvConfig);
+        const result = await CottonCvProcessor.analyzeImage(img, cvConfig, sensorProfile);
         if (isMounted) {
           setCvMetrics(result.metrics);
           setMasks(result.masks);
@@ -150,12 +142,15 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
         if (isMounted) setIsProcessingCv(false);
       }
     };
+    img.onerror = () => {
+      if (isMounted) setIsProcessingCv(false);
+    };
     img.src = currentImageSrc;
 
     return () => {
       isMounted = false;
     };
-  }, [currentImageSrc, cvConfig]);
+  }, [currentImageSrc, cvConfig, sensorProfile]);
 
   // Handle Preset Selection
   const handleSelectPreset = (preset: PresetStemSample) => {
@@ -199,6 +194,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
 
   // Fetch Geolocation
   const handleFetchGps = () => {
+    setGpsError(null);
     if ('geolocation' in navigator) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
@@ -209,9 +205,11 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
         },
         (err) => {
           console.warn('Geolocation error:', err);
-          alert('Could not retrieve GPS coordinates. Ensure location permission is granted.');
+          setGpsError('GPS unavailable — allow browser location permission or record without coordinates.');
         }
       );
+    } else {
+      setGpsError('Geolocation is not supported by this browser.');
     }
   };
 
@@ -282,13 +280,21 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
 
   // Save current inspection to field survey records
   const handleSaveSample = () => {
-    if (!cvMetrics) return;
+    if (!cvMetrics || !cvMetrics.stemDetected) return;
+
+    const matchedPreset = presets.find((p) => p.id === selectedPresetId);
+    const sampleOrigin = matchedPreset
+      ? matchedPreset.isRealSample
+        ? 'real_reference'
+        : 'synthetic_demo'
+      : inspectedSample?.sampleOrigin || 'field_survey';
 
     const record: StemSampleRecord = {
       id: `sample-${Date.now()}`,
       filename: `cut_${fieldId.replace(/\s+/g, '_')}_${Date.now().toString().slice(-4)}.jpg`,
       thumbnailUrl: masks?.annotatedDataUrl || currentImageSrc,
       sourceImageUrl: currentImageSrc,
+      sampleOrigin,
       timestamp: new Date().toISOString(),
       fieldId,
       cultivar,
@@ -307,9 +313,16 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     setTimeout(() => setSaveSuccessMsg(false), 3000);
   };
 
-  const gradeInfo = cvMetrics
-    ? CottonCvProcessor.getGradeLabel(cvMetrics.severityGrade)
-    : CottonCvProcessor.getGradeLabel(0);
+  const gradeInfo =
+    cvMetrics && !cvMetrics.stemDetected
+      ? {
+          label: 'No Stem Detected',
+          tone: 'text-rose-700 bg-rose-50 border-rose-200',
+          description: 'No circular vascular cylinder with adequate contrast was found. Ensure cut stem is centered against chamber or cutout background.'
+        }
+      : cvMetrics
+      ? CottonCvProcessor.getGradeLabel(cvMetrics.severityGrade)
+      : CottonCvProcessor.getGradeLabel(0);
 
   // Active image display source based on view mode
   const getActiveDisplayImage = () => {
@@ -533,7 +546,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                   VBI Percentage
                 </span>
                 <span className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-                  {cvMetrics ? `${cvMetrics.browningPercentage.toFixed(1)}%` : '--'}
+                  {cvMetrics?.stemDetected ? `${cvMetrics.browningPercentage.toFixed(1)}%` : '--'}
                 </span>
                 <span className="text-[10px] text-slate-500 block">of vascular ring</span>
               </div>
@@ -543,9 +556,9 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                   Severity Grade
                 </span>
                 <span className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-                  {cvMetrics ? `Grade ${cvMetrics.severityGrade}` : '--'}
+                  {cvMetrics?.stemDetected ? `Grade ${cvMetrics.severityGrade}` : '--'}
                 </span>
-                <span className="text-[10px] text-slate-500 block">0–5 standard scale</span>
+                <span className="text-[10px] text-slate-500 block">0–5 visual scale</span>
               </div>
 
               <div>
@@ -553,7 +566,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                   Pith Core Invasion
                 </span>
                 <span className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-                  {cvMetrics ? `${(cvMetrics.pithInvasionRatio * 100).toFixed(0)}%` : '--'}
+                  {cvMetrics?.stemDetected ? `${(cvMetrics.pithInvasionRatio * 100).toFixed(0)}%` : '--'}
                 </span>
                 <span className="text-[10px] text-slate-500 block">Fusarium indicator</span>
               </div>
@@ -563,7 +576,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                   Ring Concentricity
                 </span>
                 <span className="text-2xl font-bold font-mono text-slate-900 tabular-nums">
-                  {cvMetrics ? `${(cvMetrics.concentricityScore * 100).toFixed(0)}%` : '--'}
+                  {cvMetrics?.stemDetected ? `${(cvMetrics.concentricityScore * 100).toFixed(0)}%` : '--'}
                 </span>
                 <span className="text-[10px] text-slate-500 block">Verticillium indicator</span>
               </div>
@@ -575,7 +588,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
         <div className="lg:col-span-5 space-y-6">
           {/* Severity & Presumptive Verdict Card */}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
-            <div className="flex items-start justify-between">
+            <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
                   Computer Vision Diagnostic Verdict
@@ -584,7 +597,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                   {cvMetrics?.presumptiveDiagnosis || 'Analyzing Stem Cut...'}
                 </h3>
               </div>
-              <div className={`px-3 py-1 rounded-full text-xs font-bold border ${gradeInfo.tone}`}>
+              <div className={`px-3 py-1 rounded-full text-xs font-bold border shrink-0 ${gradeInfo.tone}`}>
                 {gradeInfo.label}
               </div>
             </div>
@@ -595,15 +608,23 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
 
             <div className="grid grid-cols-2 gap-3 pt-2 text-xs border-t border-slate-100">
               <div>
-                <span className="text-slate-500 block">Occluded Vessel Area:</span>
+                <span className="text-slate-500 block">
+                  {cvMetrics?.stemDetected
+                    ? cvMetrics.scaleIsAssumed
+                      ? `Est. Occluded Area (Assumed Ø${cvMetrics.estimatedDiameterMm.toFixed(0)} mm):`
+                      : `Calibrated Area (Ø${cvMetrics.estimatedDiameterMm.toFixed(1)} mm):`
+                    : 'Occluded Vessel Area:'}
+                </span>
                 <span className="font-mono font-semibold text-slate-900">
-                  {cvMetrics?.occludedAreaMm2 ? `${cvMetrics.occludedAreaMm2} mm²` : '--'}
+                  {cvMetrics?.stemDetected ? `${cvMetrics.occludedAreaMm2} mm²` : '--'}
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Algorithm Confidence:</span>
+                <span className="text-slate-500 block">
+                  CV Heuristic Score {cvMetrics?.calibrationApplied ? '· WB Active' : ''}:
+                </span>
                 <span className="font-mono font-semibold text-slate-900">
-                  {cvMetrics?.confidence ? `${Math.round(cvMetrics.confidence * 100)}%` : '--'}
+                  {cvMetrics?.stemDetected ? `${Math.round(cvMetrics.confidence * 100)}% (heuristic)` : '--'}
                 </span>
               </div>
             </div>
@@ -766,15 +787,22 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
             </div>
 
             {/* GPS Location Button */}
-            <div className="flex items-center justify-between text-xs pt-2">
-              <button
-                type="button"
-                onClick={handleFetchGps}
-                className="inline-flex items-center gap-1.5 text-emerald-700 hover:text-emerald-800 font-semibold"
-              >
-                <MapPin className="w-3.5 h-3.5" />
-                <span>{gpsCoords ? `GPS: ${gpsCoords.latitude}, ${gpsCoords.longitude}` : 'Tag GPS Location'}</span>
-              </button>
+            <div className="space-y-1.5 pt-2">
+              <div className="flex items-center justify-between text-xs">
+                <button
+                  type="button"
+                  onClick={handleFetchGps}
+                  className="inline-flex items-center gap-1.5 text-emerald-700 hover:text-emerald-800 font-semibold"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>{gpsCoords ? `GPS: ${gpsCoords.latitude}, ${gpsCoords.longitude}` : 'Tag GPS Location'}</span>
+                </button>
+              </div>
+              {gpsError && (
+                <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1">
+                  {gpsError}
+                </p>
+              )}
             </div>
 
             {/* Scout Notes */}
@@ -793,7 +821,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
             <button
               type="button"
               onClick={handleSaveSample}
-              disabled={!cvMetrics}
+              disabled={!cvMetrics || !cvMetrics.stemDetected}
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors disabled:opacity-50"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -803,7 +831,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
             {saveSuccessMsg && (
               <div className="flex items-center gap-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs font-semibold text-emerald-800">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>Sample successfully recorded to field survey database!</span>
+                <span>Sample saved to field survey log (persisted locally across refreshes).</span>
               </div>
             )}
           </div>
@@ -811,7 +839,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
       </div>
 
       {/* 3. CIELAB Spectral & Vascular Color Cluster Analysis */}
-      {colorAnalysis && (
+      {colorAnalysis && cvMetrics?.stemDetected && (
         <CielabSpectralAnalysis colorAnalysis={colorAnalysis} />
       )}
 

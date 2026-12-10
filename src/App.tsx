@@ -7,12 +7,16 @@ import { FieldProtocolGuide } from './components/FieldProtocolGuide';
 import { ChamberCalibrationModal } from './components/ChamberCalibrationModal';
 import { StemSampleRecord } from './types/stem';
 import { PhoneSensorProfile, DEFAULT_SENSOR_PROFILE } from './types/chamber';
-import { getPresetStemSamples } from './data/presetSamples';
-import { CottonCvProcessor, DEFAULT_CALIBRATION } from './utils/stemCvEngine';
+import {
+  loadSurveySamples,
+  saveSurveySamples,
+  clearStoredSurveySamples
+} from './utils/surveyStorage';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'inspector' | 'batch' | 'epidemiology' | 'protocol'>('inspector');
   const [samples, setSamples] = useState<StemSampleRecord[]>([]);
+  const [hasLoadedStorage, setHasLoadedStorage] = useState<boolean>(false);
   const [inspectedSample, setInspectedSample] = useState<StemSampleRecord | null>(null);
   const [isAiReady, setIsAiReady] = useState<boolean>(true);
   const [isChamberModalOpen, setIsChamberModalOpen] = useState(false);
@@ -20,8 +24,15 @@ export default function App() {
     const saved = localStorage.getItem('cotton_phone_sensor_profile');
     if (saved) {
       try {
-        return JSON.parse(saved);
-      } catch (e) {}
+        const parsed = JSON.parse(saved);
+        // Migrate older profiles lacking explicit source field
+        if (!parsed.source) {
+          return DEFAULT_SENSOR_PROFILE;
+        }
+        return parsed;
+      } catch {
+        // fallback to uncalibrated unity
+      }
     }
     return DEFAULT_SENSOR_PROFILE;
   });
@@ -31,9 +42,8 @@ export default function App() {
     localStorage.setItem('cotton_phone_sensor_profile', JSON.stringify(newProfile));
   };
 
-  // Check health and initialize initial sample set
+  // Check backend health and hydrate persisted user survey records (starts empty if none saved)
   useEffect(() => {
-    // Health check
     fetch('/api/health')
       .then((res) => res.json())
       .then((data) => {
@@ -43,51 +53,19 @@ export default function App() {
         setIsAiReady(false);
       });
 
-    // Seed the 5 real stem cuts for immediate Batch Scout & Epidemiology analytics
-    const seedInitialSamples = async () => {
-      const presets = getPresetStemSamples().filter((p) => p.isRealSample);
-      const initialSeed: StemSampleRecord[] = [];
-
-      for (let i = 0; i < presets.length; i++) {
-        const p = presets[i];
-        if (!p.dataUrl) continue;
-
-        try {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          await new Promise((resolve, reject) => {
-            img.onload = resolve;
-            img.onerror = reject;
-            img.src = p.dataUrl!;
-          });
-
-          const { metrics, masks, colorAnalysis } = await CottonCvProcessor.analyzeImage(img, DEFAULT_CALIBRATION);
-
-          initialSeed.push({
-            id: `seed-${p.id}`,
-            filename: `${p.id}.png`,
-            thumbnailUrl: masks.annotatedDataUrl,
-            sourceImageUrl: p.dataUrl,
-            timestamp: new Date(Date.now() - (presets.length - i) * 120000).toISOString(),
-            fieldId: p.fieldId,
-            cultivar: p.cultivar,
-            cutHeight: p.cutLocation,
-            growthStage: p.growthStage,
-            cvMetrics: metrics,
-            colorAnalysis,
-            masks,
-            notes: p.clinicalNotes
-          });
-        } catch (err) {
-          console.error('Failed to process real stem seed:', p.id, err);
-        }
+    loadSurveySamples().then((persisted) => {
+      if (persisted.length > 0) {
+        setSamples(persisted);
       }
-
-      setSamples(initialSeed);
-    };
-
-    seedInitialSamples();
+      setHasLoadedStorage(true);
+    });
   }, []);
+
+  // Persist survey observations across page refreshes via IndexedDB
+  useEffect(() => {
+    if (!hasLoadedStorage) return;
+    saveSurveySamples(samples);
+  }, [samples, hasLoadedStorage]);
 
   const handleSaveToSurvey = (sample: StemSampleRecord) => {
     setSamples((prev) => [sample, ...prev]);
@@ -98,9 +76,9 @@ export default function App() {
   };
 
   const handleClearSamples = () => {
-    if (confirm('Clear all recorded stem samples from the current survey session?')) {
-      setSamples([]);
-    }
+    setSamples([]);
+    setInspectedSample(null);
+    clearStoredSurveySamples();
   };
 
   const handleSelectSampleForInspection = (sample: StemSampleRecord) => {
@@ -108,15 +86,20 @@ export default function App() {
     setActiveTab('inspector');
   };
 
+  // Exclude synthetic demo records from Epidemiology analytics when mixing with real observations
+  const realOrFieldSamples = samples.filter((s) => s.sampleOrigin !== 'synthetic_demo');
+  const epidemiologySamples = realOrFieldSamples.length > 0 ? realOrFieldSamples : samples;
+
   const handleExportCsv = () => {
-    if (samples.length === 0) {
-      alert('No stem cut records to export.');
+    const exportSet = realOrFieldSamples.length > 0 ? realOrFieldSamples : samples;
+    if (exportSet.length === 0) {
       return;
     }
 
     const headers = [
       'Sample ID',
       'Filename',
+      'Sample Origin',
       'Field Block',
       'Cultivar',
       'Cut Elevation',
@@ -125,17 +108,21 @@ export default function App() {
       'Vascular Browning Index (%)',
       'Pith Invasion Ratio',
       'Ring Concentricity',
+      'Occluded Area (mm2)',
+      'Scale Basis',
+      'White Balance Calibrated',
       'Presumptive Diagnosis',
-      'Confidence Score',
+      'Heuristic / AI Score',
       'Timestamp',
       'Latitude',
       'Longitude',
       'Scout Notes'
     ];
 
-    const rows = samples.map((s) => [
+    const rows = exportSet.map((s) => [
       `"${s.id}"`,
       `"${s.filename}"`,
+      `"${s.sampleOrigin || 'field_survey'}"`,
       `"${s.fieldId}"`,
       `"${s.cultivar}"`,
       `"${s.cutHeight}"`,
@@ -144,6 +131,9 @@ export default function App() {
       s.cvMetrics.browningPercentage.toFixed(2),
       s.cvMetrics.pithInvasionRatio.toFixed(2),
       s.cvMetrics.concentricityScore.toFixed(2),
+      s.cvMetrics.occludedAreaMm2.toFixed(1),
+      `"${s.cvMetrics.scaleIsAssumed ? `Assumed ${s.cvMetrics.estimatedDiameterMm}mm` : `Calibrated ${s.cvMetrics.estimatedDiameterMm}mm`}"`,
+      s.cvMetrics.calibrationApplied ? 'Yes' : 'No',
       `"${s.aiReport?.primaryDiagnosis || s.cvMetrics.presumptiveDiagnosis}"`,
       (s.aiReport?.confidenceScore || s.cvMetrics.confidence).toFixed(2),
       `"${s.timestamp}"`,
@@ -172,6 +162,7 @@ export default function App() {
         onOpenChamberModal={() => setIsChamberModalOpen(true)}
         hasBatchData={samples.length > 0}
         isAiReady={isAiReady}
+        sensorProfile={sensorProfile}
       />
 
       <main className="flex-1 pb-16">
@@ -180,6 +171,8 @@ export default function App() {
             onSaveToSurvey={handleSaveToSurvey}
             isAiReady={isAiReady}
             inspectedSample={inspectedSample}
+            sensorProfile={sensorProfile}
+            onSaveSensorProfile={handleSaveSensorProfile}
           />
         )}
 
@@ -190,11 +183,12 @@ export default function App() {
             onClearSamples={handleClearSamples}
             onSelectSampleForInspection={handleSelectSampleForInspection}
             onExportCsv={handleExportCsv}
+            sensorProfile={sensorProfile}
           />
         )}
 
         {activeTab === 'epidemiology' && (
-          <EpidemiologyAnalytics samples={samples} />
+          <EpidemiologyAnalytics samples={epidemiologySamples} />
         )}
 
         {activeTab === 'protocol' && (
