@@ -134,6 +134,11 @@ export interface StemSampleRecord {
   masks?: CvMasks;
   aiReport?: AiPathologyReport;
   notes?: string;
+  ownerId?: string;
+  uploaderName?: string;
+  cloudSynced?: boolean;
+  hasFullPhoto?: boolean;
+  localDeviceSaved?: boolean;
 }
 
 export interface FieldSurveyAggregates {

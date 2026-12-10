@@ -5,52 +5,83 @@ import {
   Trash2,
   RefreshCw,
   FileSpreadsheet,
-  AlertCircle,
   Eye,
-  CheckCircle2,
   Sparkles,
   Search,
-  Filter
+  Cloud,
+  CloudOff,
+  HardDriveDownload,
+  FolderOpen,
+  LogIn
 } from 'lucide-react';
+import { User } from 'firebase/auth';
 import { StemSampleRecord } from '../types/stem';
 import { PhoneSensorProfile } from '../types/chamber';
 import { CottonCvProcessor, DEFAULT_CALIBRATION } from '../utils/stemCvEngine';
 import { getPresetStemSamples } from '../data/presetSamples';
+import {
+  buildStemPhotoFilename,
+  savePhotoToLocalDrive,
+  supportsLocalDirectoryPicker
+} from '../utils/localPhotoDrive';
 
 interface BatchScoutProps {
   samples: StemSampleRecord[];
-  onAddSamples: (newSamples: StemSampleRecord[]) => void;
+  onAddSamples: (newSamples: StemSampleRecord[]) => Promise<void> | void;
   onClearSamples: () => void;
+  onDeleteSample: (sample: StemSampleRecord) => void;
   onSelectSampleForInspection: (sample: StemSampleRecord) => void;
+  onDownloadPhotoToPhone: (sample: StemSampleRecord) => Promise<void>;
   onExportCsv: () => void;
   sensorProfile: PhoneSensorProfile;
+  user: User | null;
+  isSyncingCloud: boolean;
+  pendingSyncCount: number;
+  onSignIn: () => void;
+  onSyncPending: () => void;
+  autoSaveLocal: boolean;
+  onToggleAutoSaveLocal: (enabled: boolean) => void;
+  localFolderName: string | null;
+  onPickLocalFolder: () => void;
 }
 
 export const BatchScout: React.FC<BatchScoutProps> = ({
   samples,
   onAddSamples,
   onClearSamples,
+  onDeleteSample,
   onSelectSampleForInspection,
+  onDownloadPhotoToPhone,
   onExportCsv,
-  sensorProfile
+  sensorProfile,
+  user,
+  isSyncingCloud,
+  pendingSyncCount,
+  onSignIn,
+  onSyncPending,
+  autoSaveLocal,
+  onToggleAutoSaveLocal,
+  localFolderName,
+  onPickLocalFolder
 }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [gradeFilter, setGradeFilter] = useState<string>('all');
+  const [storageFilter, setStorageFilter] = useState<'all' | 'cloud' | 'local'>('all');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Field Metadata defaults for batch
-  const [batchFieldId, setBatchFieldId] = useState('Field 14-North (Block B)');
-  const [batchCultivar, setBatchCultivar] = useState('Sicot 748B3F');
-  const [batchCutHeight, setBatchCutHeight] = useState('Cotyledonary node (2.5 cm)');
+  const [batchFieldId] = useState('Field 14-North (Block B)');
+  const [batchCultivar] = useState('Sicot 748B3F');
+  const [batchCutHeight] = useState('Cotyledonary node (2.5 cm)');
 
-  // Load preset cuts (real reference stems only, or full set incl. synthetic differentials)
-  const handleLoadPresetsBatch = async (includeSynthetic: boolean) => {
+  // Load the 5 real reference stem cuts
+  const handleLoadPresetsBatch = async () => {
     setIsProcessing(true);
     setProgress(10);
 
-    const presets = getPresetStemSamples().filter((p) => includeSynthetic || p.isRealSample);
+    const presets = getPresetStemSamples();
     const records: StemSampleRecord[] = [];
 
     for (let i = 0; i < presets.length; i++) {
@@ -133,9 +164,19 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
           sensorProfile
         );
 
+        let localSaved = false;
+        const safeFilename = file.name.endsWith('.jpg') || file.name.endsWith('.jpeg')
+          ? file.name
+          : buildStemPhotoFilename(batchFieldId, `batch${i + 1}`);
+
+        if (autoSaveLocal) {
+          const localRes = await savePhotoToLocalDrive(dataUrl, safeFilename);
+          localSaved = localRes.saved;
+        }
+
         newRecords.push({
           id: `batch-${Date.now()}-${i}`,
-          filename: file.name,
+          filename: safeFilename,
           thumbnailUrl: masks.annotatedDataUrl,
           sourceImageUrl: dataUrl,
           sampleOrigin: 'field_survey',
@@ -146,7 +187,8 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
           growthStage: 'Peak Boll Fill',
           cvMetrics: metrics,
           colorAnalysis,
-          masks
+          masks,
+          localDeviceSaved: localSaved
         });
       } catch (err) {
         console.error('Error processing batch image:', file.name, err);
@@ -155,15 +197,19 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
       setProgress(Math.round(((i + 1) / fileList.length) * 100));
     }
 
-    onAddSamples(newRecords);
+    await onAddSamples(newRecords);
     setIsProcessing(false);
+    e.target.value = '';
   };
+
+  const cloudSyncedCount = samples.filter((s) => s.cloudSynced).length;
 
   // Filtered samples
   const filteredSamples = samples.filter((s) => {
     const matchesSearch =
       s.filename.toLowerCase().includes(searchQuery.toLowerCase()) ||
       s.fieldId.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (s.uploaderName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
       s.cvMetrics.presumptiveDiagnosis.toLowerCase().includes(searchQuery.toLowerCase());
 
     const matchesGrade =
@@ -175,7 +221,14 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
         ? s.cvMetrics.severityGrade === 0
         : s.cvMetrics.severityGrade === parseInt(gradeFilter, 10);
 
-    return matchesSearch && matchesGrade;
+    const matchesStorage =
+      storageFilter === 'all'
+        ? true
+        : storageFilter === 'cloud'
+        ? Boolean(s.cloudSynced)
+        : !s.cloudSynced;
+
+    return matchesSearch && matchesGrade && matchesStorage;
   });
 
   // Calculate field epidemiological statistics
@@ -197,37 +250,28 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
       {/* 1. Header & Batch Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">Batch Field Scouting & Transect Surveys</h2>
+          <h2 className="text-xl font-bold text-slate-900">Central Photo Vault &amp; Batch Transect Surveys</h2>
           <p className="text-xs text-slate-500 mt-1">
-            Analyze 20–50 stem cross-sections along a field transect to compute disease incidence and severity.
+            Every uploaded stem photo syncs to the central database across deployed devices and saves locally to your phone drive.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => handleLoadPresetsBatch(false)}
+            onClick={() => handleLoadPresetsBatch()}
             disabled={isProcessing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 shadow-2xs transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-brand-200 bg-brand-50 text-xs font-semibold text-brand-700 hover:bg-brand-100 shadow-2xs transition-colors"
           >
-            <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+            <Sparkles className="w-3.5 h-3.5 text-brand-600" />
             <span>Process 5 Real Reference Cuts</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleLoadPresetsBatch(true)}
-            disabled={isProcessing}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50 shadow-2xs transition-colors"
-          >
-            <span>+ Load Synthetic Differentials</span>
           </button>
 
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={isProcessing}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-xs transition-colors"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Upload Cut Photos</span>
@@ -257,11 +301,102 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
               type="button"
               onClick={onClearSamples}
               className="p-2 text-slate-400 hover:text-rose-600 rounded-xl transition-colors"
-              title="Clear all records"
+              title="Clear local device cache"
             >
               <Trash2 className="w-4 h-4" />
             </button>
           )}
+        </div>
+      </div>
+
+      {/* Central Cloud Database & Local Phone Drive Storage Bar */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-brand-50 border border-brand-200 text-brand-600 flex items-center justify-center shrink-0">
+              {user ? (
+                <Cloud className={`w-4 h-4 ${isSyncingCloud ? 'animate-pulse' : ''}`} />
+              ) : (
+                <CloudOff className="w-4 h-4 text-amber-600" />
+              )}
+            </div>
+            <div className="text-xs space-y-0.5">
+              <div className="font-bold text-slate-900">
+                {user ? 'Central Photo Database Active' : 'Connect to Central Photo Database'}
+              </div>
+              <p className="text-slate-500">
+                {user
+                  ? `${cloudSyncedCount} centralized photos synced as ${user.displayName || user.email}`
+                  : 'Sign in with Google to upload photos to the shared central spot and view team captures.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {pendingSyncCount > 0 && (
+              <button
+                type="button"
+                onClick={onSyncPending}
+                disabled={isSyncingCloud}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                <span>Sync {pendingSyncCount} Pending</span>
+              </button>
+            )}
+            {!user && (
+              <button
+                type="button"
+                onClick={onSignIn}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold transition-colors"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign In</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-slate-100 border border-slate-200 text-brand-600 flex items-center justify-center shrink-0">
+              <HardDriveDownload className="w-4 h-4" />
+            </div>
+            <div className="text-xs space-y-0.5">
+              <div className="font-bold text-slate-900">Local Phone Drive Copy</div>
+              <p className="text-slate-500">
+                {autoSaveLocal
+                  ? localFolderName
+                    ? `Saving copies directly into local folder "${localFolderName}".`
+                    : 'Automatically saving a JPEG copy of every captured/uploaded photo to your phone drive.'
+                  : 'Auto-save paused. You can still save any photo to your phone manually below.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onToggleAutoSaveLocal(!autoSaveLocal)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                autoSaveLocal
+                  ? 'bg-brand-50 border-brand-300 text-brand-800 hover:bg-brand-100'
+                  : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              {autoSaveLocal ? 'Auto-Save: ON' : 'Auto-Save: OFF'}
+            </button>
+            {supportsLocalDirectoryPicker() && (
+              <button
+                type="button"
+                onClick={onPickLocalFolder}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-brand-50 hover:border-brand-200 text-xs font-semibold text-slate-700 transition-colors"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-brand-600" />
+                <span>Folder</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -270,14 +405,14 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
         <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs space-y-2">
           <div className="flex justify-between text-xs font-medium text-slate-700">
             <span className="flex items-center gap-2">
-              <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-brand-600" />
               <span>Segmenting batch stem cuts through Computer Vision pipeline...</span>
             </span>
             <span className="font-mono">{progress}%</span>
           </div>
           <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
             <div
-              className="bg-emerald-600 h-2 rounded-full transition-all duration-200"
+              className="bg-brand-600 h-2 rounded-full transition-all duration-200"
               style={{ width: `${progress}%` }}
             />
           </div>
@@ -302,7 +437,7 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
           <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
             Disease Incidence Rate
           </span>
-          <div className="text-3xl font-bold font-mono text-emerald-700 tabular-nums mt-1">
+          <div className="text-3xl font-bold font-mono text-brand-600 tabular-nums mt-1">
             {incidenceRate.toFixed(1)}%
           </div>
           <span className="text-[11px] text-slate-500 mt-1 block">
@@ -345,39 +480,71 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search by sample ID, field, diagnosis..."
-            className="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 text-slate-900"
+            className="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600 text-slate-900"
           />
         </div>
 
-        {/* Grade Filter Segmented Control */}
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => setGradeFilter('all')}
-            className={`px-3 py-1 rounded-md font-medium whitespace-nowrap transition-colors ${
-              gradeFilter === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            All Cuts
-          </button>
-          <button
-            type="button"
-            onClick={() => setGradeFilter('diseased')}
-            className={`px-3 py-1 rounded-md font-medium whitespace-nowrap transition-colors ${
-              gradeFilter === 'diseased' ? 'bg-white text-emerald-800 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Infected (Grades 1–5)
-          </button>
-          <button
-            type="button"
-            onClick={() => setGradeFilter('healthy')}
-            className={`px-3 py-1 rounded-md font-medium whitespace-nowrap transition-colors ${
-              gradeFilter === 'healthy' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Healthy (Grade 0)
-          </button>
+        {/* Filter Segmented Controls */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setStorageFilter('all')}
+              className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap transition-colors ${
+                storageFilter === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              All Storage
+            </button>
+            <button
+              type="button"
+              onClick={() => setStorageFilter('cloud')}
+              className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap transition-colors ${
+                storageFilter === 'cloud' ? 'bg-white text-brand-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Central DB
+            </button>
+            <button
+              type="button"
+              onClick={() => setStorageFilter('local')}
+              className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap transition-colors ${
+                storageFilter === 'local' ? 'bg-white text-amber-800 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Local Pending
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setGradeFilter('all')}
+              className={`px-3 py-1 rounded-md font-medium whitespace-nowrap transition-colors ${
+                gradeFilter === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              All Cuts
+            </button>
+            <button
+              type="button"
+              onClick={() => setGradeFilter('diseased')}
+              className={`px-3 py-1 rounded-md font-medium whitespace-nowrap transition-colors ${
+                gradeFilter === 'diseased' ? 'bg-white text-brand-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Infected (Grades 1–5)
+            </button>
+            <button
+              type="button"
+              onClick={() => setGradeFilter('healthy')}
+              className={`px-3 py-1 rounded-md font-medium whitespace-nowrap transition-colors ${
+                gradeFilter === 'healthy' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Healthy (Grade 0)
+            </button>
+          </div>
         </div>
       </div>
 
@@ -393,8 +560,8 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
-                onClick={() => handleLoadPresetsBatch(false)}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors"
+                onClick={() => handleLoadPresetsBatch()}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-bold transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Process 5 Real Stem Cuts</span>
@@ -416,18 +583,22 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
                 <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[10px]">
                   <th className="py-3 px-4">Cut Preview</th>
                   <th className="py-3 px-4">Sample ID / Field</th>
-                  <th className="py-3 px-4">Origin</th>
+                  <th className="py-3 px-4">Storage &amp; Origin</th>
                   <th className="py-3 px-4">Cut Elevation</th>
                   <th className="py-3 px-4 text-center">CRDC Grade</th>
                   <th className="py-3 px-4 text-right">VBI %</th>
                   <th className="py-3 px-4">Presumptive Diagnosis</th>
-                  <th className="py-3 px-4 text-right">Inspect</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredSamples.map((sample) => {
                   const grade = sample.cvMetrics.severityGrade;
                   const vbi = sample.cvMetrics.browningPercentage;
+                  const canDelete =
+                    !sample.cloudSynced ||
+                    (user != null &&
+                      (sample.ownerId === user.uid || user.email === 'wattsyfb@gmail.com'));
 
                   let badgeTone = 'bg-emerald-50 text-emerald-800 border-emerald-200';
                   if (grade === 1) badgeTone = 'bg-lime-50 text-lime-800 border-lime-200';
@@ -443,10 +614,10 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
                       : 'Field Survey';
                   const originTone =
                     sample.sampleOrigin === 'synthetic_demo'
-                      ? 'bg-purple-50 text-purple-700 border-purple-200'
+                      ? 'bg-amber-50 text-amber-700 border-amber-200'
                       : sample.sampleOrigin === 'real_reference'
                       ? 'bg-sky-50 text-sky-700 border-sky-200'
-                      : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                      : 'bg-brand-50 text-brand-700 border-brand-200';
 
                   return (
                     <tr
@@ -469,13 +640,27 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
                         <span className="font-semibold text-slate-900 block">{sample.filename}</span>
                         <span className="text-[11px] text-slate-500">
                           {sample.fieldId} · {sample.cultivar}
+                          {sample.uploaderName ? ` · by ${sample.uploaderName}` : ''}
                         </span>
                       </td>
 
                       <td className="py-2.5 px-4">
-                        <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-semibold border ${originTone}`}>
-                          {originLabel}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-semibold border ${originTone}`}>
+                            {originLabel}
+                          </span>
+                          {sample.cloudSynced ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-brand-50 text-brand-700 border border-brand-200">
+                              <Cloud className="w-2.5 h-2.5" />
+                              <span>Central DB</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                              <CloudOff className="w-2.5 h-2.5" />
+                              <span>Local</span>
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-2.5 px-4 text-slate-600">{sample.cutHeight}</td>
@@ -500,17 +685,43 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
                       </td>
 
                       <td className="py-2.5 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectSampleForInspection(sample);
-                          }}
-                          className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors"
-                          title="Open in Stem Inspector"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onDownloadPhotoToPhone(sample);
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-brand-700 hover:bg-brand-50 rounded-lg transition-colors"
+                            title="Save photo to phone drive"
+                          >
+                            <HardDriveDownload className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectSampleForInspection(sample);
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-brand-700 hover:bg-brand-50 rounded-lg transition-colors"
+                            title="Open in Stem Inspector"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteSample(sample);
+                              }}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                              title="Delete sample"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

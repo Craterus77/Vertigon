@@ -97,14 +97,28 @@ export class CottonCvProcessor {
     const calibrationApplied = Boolean(
       sensorProfile?.isActive &&
         sensorProfile.source === 'camera_measured' &&
-        sensorProfile.gainMultipliers.length === 3
+        sensorProfile.gainMultipliers.length === 3 &&
+        sensorProfile.gainMultipliers.every((g) => Number.isFinite(g) && g > 0)
     );
     const [gainR, gainG, gainB] = calibrationApplied
       ? sensorProfile!.gainMultipliers
       : [1.0, 1.0, 1.0];
 
-    // 2. Identify Stem Boundary (Center & Radius) using adaptive foreground detection
-    const { cx, cy, radius, detected, bgMode, lumSpread } = this.findStemCenterAndRadius(pixels, size, size);
+    // 2. Identify Stem Boundary (Center & Radius) using adaptive foreground detection.
+    // Pass the drawn image rectangle so letterbox bars around non-square photos
+    // are not mistaken for a transparent cut-out background.
+    const imageRect = {
+      x: Math.round(offsetX),
+      y: Math.round(offsetY),
+      w: Math.round(drawW),
+      h: Math.round(drawH)
+    };
+    const { cx, cy, radius, detected, bgMode, lumSpread } = this.findStemCenterAndRadius(
+      pixels,
+      size,
+      size,
+      imageRect
+    );
 
     // Apply white-reference chromatic adaptation gains to foreground pixels before segmentation & visualization
     if (calibrationApplied && (gainR !== 1.0 || gainG !== 1.0 || gainB !== 1.0)) {
@@ -537,14 +551,20 @@ export class CottonCvProcessor {
   private static findStemCenterAndRadius(
     pixels: Uint8ClampedArray,
     width: number,
-    height: number
+    height: number,
+    imageRect: { x: number; y: number; w: number; h: number } = { x: 0, y: 0, w: width, h: height }
   ): { cx: number; cy: number; radius: number; detected: boolean; bgMode: 'alpha' | 'white' | 'dark'; lumSpread: number } {
-    // Sample 4 corners to identify background mode
+    // Sample the 4 corners of the drawn image (not the canvas) to identify background mode.
+    // Canvas corners fall in the transparent letterbox bars for non-square photos.
+    const left = Math.min(width - 1, imageRect.x + 4);
+    const top = Math.min(height - 1, imageRect.y + 4);
+    const right = Math.max(0, imageRect.x + imageRect.w - 5);
+    const bottom = Math.max(0, imageRect.y + imageRect.h - 5);
     const corners = [
-      [4, 4],
-      [width - 5, 4],
-      [4, height - 5],
-      [width - 5, height - 5]
+      [left, top],
+      [right, top],
+      [left, bottom],
+      [right, bottom]
     ];
     let transparentCorners = 0;
     let whiteCorners = 0;
@@ -622,9 +642,15 @@ export class CottonCvProcessor {
     let minLum = 255;
     let maxLum = 0;
 
-    for (let y = 15; y < height - 15; y += 3) {
-      for (let x = 15; x < width - 15; x += 3) {
+    const scanMinX = Math.max(15, imageRect.x + 10);
+    const scanMaxX = Math.min(width - 15, imageRect.x + imageRect.w - 10);
+    const scanMinY = Math.max(15, imageRect.y + 10);
+    const scanMaxY = Math.min(height - 15, imageRect.y + imageRect.h - 10);
+
+    for (let y = scanMinY; y < scanMaxY; y += 3) {
+      for (let x = scanMinX; x < scanMaxX; x += 3) {
         const idx = (y * width + x) * 4;
+        if (pixels[idx + 3] < 128) continue;
         const lum = (pixels[idx] + pixels[idx + 1] + pixels[idx + 2]) / 3;
         if (lum < minLum) minLum = lum;
         if (lum > maxLum) maxLum = lum;

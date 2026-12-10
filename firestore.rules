@@ -1,0 +1,252 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Global Security Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'wattsyfb@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function parentSampleData(sampleId) {
+      return get(/databases/$(database)/documents/stemSamples/$(sampleId)).data;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Synchronized verbatim with firebase-blueprint.json)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoUrl', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && (data.uid == request.auth.uid || isAdmin())
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && data.role is string && data.role in ['scout', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStemSample(data, sampleId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'uploaderName', 'visibility', 'filename', 'sampleOrigin',
+          'fieldId', 'cultivar', 'cutHeight', 'growthStage', 'notes',
+          'severityGrade', 'browningPercentage', 'pithInvasionRatio', 'concentricityScore',
+          'occludedAreaMm2', 'estimatedDiameterMm', 'scaleIsAssumed', 'calibrationApplied',
+          'stemDetected', 'presumptiveDiagnosis', 'confidence', 'thumbnailDataUrl',
+          'hasFullPhoto', 'localDeviceSaved', 'capturedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'uploaderName', 'visibility', 'filename', 'sampleOrigin',
+          'fieldId', 'cultivar', 'cutHeight', 'growthStage', 'notes',
+          'gpsLatitude', 'gpsLongitude',
+          'severityGrade', 'browningPercentage', 'pithInvasionRatio', 'concentricityScore',
+          'occludedAreaMm2', 'estimatedDiameterMm', 'scaleIsAssumed', 'calibrationApplied',
+          'stemDetected', 'presumptiveDiagnosis', 'confidence', 'thumbnailDataUrl',
+          'hasFullPhoto', 'localDeviceSaved', 'capturedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == sampleId && isValidId(data.id)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && (data.ownerId == request.auth.uid || isAdmin())
+        && data.uploaderName is string && data.uploaderName.size() >= 1 && data.uploaderName.size() <= 80
+        && data.visibility is string && data.visibility in ['central', 'private']
+        && data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 180
+        && data.sampleOrigin is string && data.sampleOrigin in ['field_survey', 'real_reference', 'synthetic_demo']
+        && data.fieldId is string && data.fieldId.size() >= 1 && data.fieldId.size() <= 120
+        && data.cultivar is string && data.cultivar.size() >= 1 && data.cultivar.size() <= 120
+        && data.cutHeight is string && data.cutHeight.size() >= 1 && data.cutHeight.size() <= 120
+        && data.growthStage is string && data.growthStage.size() >= 1 && data.growthStage.size() <= 120
+        && data.notes is string && data.notes.size() <= 1000
+        && (!('gpsLatitude' in data) || (data.gpsLatitude is number && data.gpsLatitude >= -90 && data.gpsLatitude <= 90))
+        && (!('gpsLongitude' in data) || (data.gpsLongitude is number && data.gpsLongitude >= -180 && data.gpsLongitude <= 180))
+        && data.severityGrade is int && data.severityGrade >= 0 && data.severityGrade <= 5
+        && data.browningPercentage is number && data.browningPercentage >= 0 && data.browningPercentage <= 100
+        && data.pithInvasionRatio is number && data.pithInvasionRatio >= 0 && data.pithInvasionRatio <= 1
+        && data.concentricityScore is number && data.concentricityScore >= 0 && data.concentricityScore <= 1
+        && data.occludedAreaMm2 is number && data.occludedAreaMm2 >= 0 && data.occludedAreaMm2 <= 10000
+        && data.estimatedDiameterMm is number && data.estimatedDiameterMm >= 1 && data.estimatedDiameterMm <= 200
+        && data.scaleIsAssumed is bool
+        && data.calibrationApplied is bool
+        && data.stemDetected is bool
+        && data.presumptiveDiagnosis is string && data.presumptiveDiagnosis.size() >= 1 && data.presumptiveDiagnosis.size() <= 200
+        && data.confidence is number && data.confidence >= 0 && data.confidence <= 1
+        && data.thumbnailDataUrl is string && data.thumbnailDataUrl.size() <= 90000
+        && data.hasFullPhoto is bool
+        && data.localDeviceSaved is bool
+        && data.capturedAt is string && data.capturedAt.size() >= 1 && data.capturedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStemSampleMedia(data, sampleId) {
+      return data.keys().hasAll([
+          'sampleId', 'ownerId', 'mimeType', 'imageDataUrl', 'width', 'height', 'byteSize', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'sampleId', 'ownerId', 'mimeType', 'imageDataUrl', 'width', 'height', 'byteSize', 'createdAt'
+        ])
+        && data.sampleId is string && data.sampleId == sampleId && isValidId(data.sampleId)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.mimeType is string && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && data.imageDataUrl is string && data.imageDataUrl.size() >= 20 && data.imageDataUrl.size() <= 750000
+        && data.width is int && data.width >= 1 && data.width <= 4096
+        && data.height is int && data.height >= 1 && data.height <= 4096
+        && data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 750000
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /admins/{userId} (Server-managed admin registry)
+    // -------------------------------------------------------------------------
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /users/{userId} (PII-isolated private user profiles)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().email == request.auth.token.email
+        && (incoming().role == 'scout' || (incoming().role == 'admin' && isAdmin()))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin override
+          isAdmin() ||
+          // Tier 2: Owner profile metadata edit (cannot escalate role)
+          (isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /stemSamples/{sampleId} (Centralized stem photo survey records)
+    // -------------------------------------------------------------------------
+    match /stemSamples/{sampleId} {
+      allow get: if isSignedIn()
+        && isValidId(sampleId)
+        && (existing().visibility == 'central' || existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (existing().visibility == 'central' || existing().ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(sampleId)
+        && isValidStemSample(incoming(), sampleId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (!incoming().hasFullPhoto || existsAfter(/databases/$(database)/documents/stemSamples/$(sampleId)/media/photo));
+
+      allow update: if isVerified()
+        && isValidId(sampleId)
+        && isValidStemSample(incoming(), sampleId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin curation
+          isAdmin() ||
+          // Action 1: Owner edits field metadata & notes
+          (existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fieldId', 'cultivar', 'cutHeight', 'growthStage', 'notes',
+              'visibility', 'localDeviceSaved', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isVerified()
+        && isValidId(sampleId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /stemSamples/{sampleId}/media/{mediaId} (Master Gate)
+      // -----------------------------------------------------------------------
+      match /media/{mediaId} {
+        allow get: if isSignedIn()
+          && isValidId(sampleId)
+          && isValidId(mediaId)
+          && exists(/databases/$(database)/documents/stemSamples/$(sampleId))
+          && (
+            parentSampleData(sampleId).visibility == 'central'
+            || parentSampleData(sampleId).ownerId == request.auth.uid
+            || isAdmin()
+          );
+
+        allow list: if false;
+
+        allow create: if isVerified()
+          && isValidId(sampleId)
+          && isValidId(mediaId)
+          && mediaId == 'photo'
+          && isValidStemSampleMedia(incoming(), sampleId)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/stemSamples/$(sampleId))
+          && getAfter(/databases/$(database)/documents/stemSamples/$(sampleId)).data.ownerId == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidId(sampleId)
+          && isValidId(mediaId)
+          && (existing().ownerId == request.auth.uid || isAdmin());
+      }
+    }
+  }
+}

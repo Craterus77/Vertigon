@@ -30,7 +30,7 @@ export const CielabSpectralAnalysis: React.FC<CielabSpectralAnalysisProps> = ({ 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
         <div>
           <div className="flex items-center gap-2">
-            <Palette className="w-5 h-5 text-emerald-600" />
+            <Palette className="w-5 h-5 text-brand-600" />
             <h3 className="text-base font-bold text-slate-900">
               CIELAB Spectral Decomposition &amp; Color Clusters
             </h3>
@@ -47,7 +47,7 @@ export const CielabSpectralAnalysis: React.FC<CielabSpectralAnalysisProps> = ({ 
             onClick={() => setSelectedRegion('xylem')}
             className={`px-3 py-1.5 rounded-md font-semibold transition-colors ${
               selectedRegion === 'xylem'
-                ? 'bg-white text-emerald-800 shadow-2xs'
+                ? 'bg-white text-brand-700 shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
@@ -110,8 +110,8 @@ export const CielabSpectralAnalysis: React.FC<CielabSpectralAnalysisProps> = ({ 
 
       {/* Hovered Bin Details HUD */}
       {hoveredBin && (
-        <div className="bg-slate-900 text-white px-3.5 py-2 rounded-lg text-xs flex items-center justify-between">
-          <span className="font-semibold text-emerald-400">
+        <div className="bg-brand-950 text-white px-3.5 py-2 rounded-lg text-xs flex items-center justify-between">
+          <span className="font-semibold text-brand-300">
             {hoveredBin.channel} Bin Range: {hoveredBin.range}
           </span>
           <span className="font-mono text-slate-300">
@@ -125,7 +125,7 @@ export const CielabSpectralAnalysis: React.FC<CielabSpectralAnalysisProps> = ({ 
         <div className="flex items-center justify-between">
           <div>
             <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 text-emerald-600" />
+              <BarChart3 className="w-4 h-4 text-brand-600" />
               <span>Vascular Ring Dominant Color Clusters (k=5 K-Means)</span>
             </h4>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -231,9 +231,9 @@ export const CielabSpectralAnalysis: React.FC<CielabSpectralAnalysisProps> = ({ 
       </div>
 
       {/* 4. Biological & Optical Rationale Callout */}
-      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-2">
+      <div className="p-4 rounded-xl bg-brand-50/40 border border-brand-100 text-xs text-slate-600 space-y-2">
         <div className="flex items-center gap-1.5 font-bold text-slate-900">
-          <Info className="w-4 h-4 text-emerald-600 shrink-0" />
+          <Info className="w-4 h-4 text-brand-600 shrink-0" />
           <span>Why CIELAB Color Space is Essential for Cotton Vascular Diagnostics</span>
         </div>
         <p className="leading-relaxed">

@@ -6,16 +6,17 @@ import {
   ShieldCheck,
   CheckCircle2,
   RefreshCw,
-  Download,
-  Copy,
-  Check,
-  FileCode,
   Sliders,
   X,
   AlertCircle,
   Lightbulb
 } from 'lucide-react';
-import { PhoneSensorProfile, CHAMBER_SPECIFICATIONS, DEFAULT_SENSOR_PROFILE } from '../types/chamber';
+import { PhoneSensorProfile, DEFAULT_SENSOR_PROFILE } from '../types/chamber';
+import {
+  enableCameraFlashAndAutofocus,
+  triggerCameraRefocus,
+  stopCameraStreamSafely
+} from '../utils/cameraHardware';
 
 interface ChamberCalibrationModalProps {
   isOpen: boolean;
@@ -30,8 +31,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
   activeProfile,
   onSaveProfile
 }) => {
-  const [activeTab, setActiveTab] = useState<'calibrate' | 'chamber_blueprint' | 'protocol'>('calibrate');
-  const [copiedCode, setCopiedCode] = useState(false);
+  const [activeTab, setActiveTab] = useState<'calibrate' | 'protocol'>('calibrate');
 
   // Calibration state
   const [isCapturingWhite, setIsCapturingWhite] = useState(false);
@@ -56,20 +56,24 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
   // Camera video ref for live calibration
   const videoRef = useRef<HTMLVideoElement>(null);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const [isVideoReady, setIsVideoReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
   // Init camera when calibrate tab is active
   useEffect(() => {
     if (!isOpen || activeTab !== 'calibrate') {
       if (cameraStream) {
-        cameraStream.getTracks().forEach((track) => track.stop());
+        stopCameraStreamSafely(cameraStream);
         setCameraStream(null);
       }
+      setIsVideoReady(false);
       return;
     }
 
     let active = true;
+    let openedStream: MediaStream | null = null;
     setCameraError(null);
+    setIsVideoReady(false);
     navigator.mediaDevices
       ?.getUserMedia({
         video: {
@@ -80,31 +84,47 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
       })
       .then((stream) => {
         if (!active) {
-          stream.getTracks().forEach((t) => t.stop());
+          stopCameraStreamSafely(stream);
           return;
         }
+        openedStream = stream;
+        // <video> only mounts once cameraStream is set; attached in the effect below
         setCameraStream(stream);
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play();
-        }
+        void enableCameraFlashAndAutofocus(stream);
       })
       .catch((err) => {
+        if (!active) return;
         console.warn('Camera sensor error in calibration:', err);
         setCameraError('Live camera unavailable. Real calibration requires camera access; preview mode will remain inactive.');
       });
 
     return () => {
       active = false;
-      if (cameraStream) {
-        cameraStream.getTracks().forEach((t) => t.stop());
+      // Stop the stream this effect opened (the state value captured here would be stale)
+      if (openedStream) {
+        stopCameraStreamSafely(openedStream);
       }
     };
   }, [isOpen, activeTab]);
 
+  // Attach the live stream once the <video> element is mounted
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !cameraStream) return;
+    if (video.srcObject !== cameraStream) {
+      video.srcObject = cameraStream;
+    }
+    video
+      .play()
+      .then(() => {
+        void enableCameraFlashAndAutofocus(cameraStream);
+      })
+      .catch((err) => console.warn('Calibration video playback error:', err));
+  }, [cameraStream]);
+
   if (!isOpen) return null;
 
-  const hasLiveCamera = Boolean(cameraStream && videoRef.current && videoRef.current.videoWidth > 0);
+  const hasLiveCamera = Boolean(cameraStream && (isVideoReady || (videoRef.current && videoRef.current.videoWidth > 0)));
 
   // Run White Disc Calibration Sampling (real camera vs explicit non-applied simulated preview)
   const handlePerformWhiteCalibration = () => {
@@ -222,38 +242,21 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
     onSaveProfile(DEFAULT_SENSOR_PROFILE);
   };
 
-  const handleCopyCode = () => {
-    navigator.clipboard.writeText(CHAMBER_SPECIFICATIONS.openScadScript);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 2500);
-  };
-
-  const handleDownloadScad = () => {
-    const blob = new Blob([CHAMBER_SPECIFICATIONS.openScadScript], { type: 'text/plain;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'cotton_chamber_optidark_v2.4.scad';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  };
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto">
       <div className="relative w-full max-w-3xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col my-8 animate-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50/80">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center text-white">
+            <div className="w-8 h-8 rounded-lg bg-brand-600 flex items-center justify-center text-white">
               <Box className="w-4 h-4" />
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900">
-                3D Printed Chamber &amp; Sensor Calibration
+                OptiDark Chamber &amp; Sensor Calibration
               </h3>
               <p className="text-xs text-slate-500">
-                Zero-ambient darkness enclosure &amp; camera flash white balance standardization.
+                Always use the provided OptiDark chamber to normalize flash lighting and block ambient glare.
               </p>
             </div>
           </div>
@@ -273,7 +276,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
             onClick={() => setActiveTab('calibrate')}
             className={`py-3.5 border-b-2 transition-colors flex items-center gap-1.5 ${
               activeTab === 'calibrate'
-                ? 'border-emerald-600 text-emerald-800'
+                ? 'border-brand-600 text-brand-700'
                 : 'border-transparent text-slate-500 hover:text-slate-900'
             }`}
           >
@@ -282,22 +285,10 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('chamber_blueprint')}
-            className={`py-3.5 border-b-2 transition-colors flex items-center gap-1.5 ${
-              activeTab === 'chamber_blueprint'
-                ? 'border-emerald-600 text-emerald-800'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            <Box className="w-4 h-4" />
-            <span>3D Printed Chamber Blueprint</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setActiveTab('protocol')}
             className={`py-3.5 border-b-2 transition-colors flex items-center gap-1.5 ${
               activeTab === 'protocol'
-                ? 'border-emerald-600 text-emerald-800'
+                ? 'border-brand-600 text-brand-700'
                 : 'border-transparent text-slate-500 hover:text-slate-900'
             }`}
           >
@@ -318,12 +309,12 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
                   </span>
                   <div className="font-bold text-slate-900 text-sm">{deviceName}</div>
                   <div className="text-slate-500">
-                    OptiDark Chamber v2.4 (35mm Fixed Focal Distance)
+                    Provided OptiDark Chamber (Light-Normalized Capture)
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   {activeProfile.isActive && activeProfile.source === 'camera_measured' ? (
-                    <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px] flex items-center gap-1">
+                    <span className="px-2.5 py-1 rounded-full bg-brand-100 text-brand-800 font-semibold text-[11px] flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>Measured Calibration Active</span>
                     </span>
@@ -357,7 +348,14 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
                         ref={videoRef}
                         playsInline
                         muted
-                        className="w-full h-full object-cover"
+                        onLoadedMetadata={() => setIsVideoReady(true)}
+                        onPlaying={() => {
+                          if (cameraStream) void enableCameraFlashAndAutofocus(cameraStream);
+                        }}
+                        onClick={() => {
+                          if (cameraStream) void triggerCameraRefocus(cameraStream, { x: 0.5, y: 0.5 });
+                        }}
+                        className="w-full h-full object-cover cursor-crosshair"
                       />
                     ) : (
                       <div className="text-center p-6 text-slate-400 space-y-2">
@@ -373,7 +371,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
                     {/* Circular White Target Reticle */}
                     <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                       <div className="w-40 h-40 border-2 border-dashed border-white rounded-full flex items-center justify-center">
-                        <div className="w-16 h-16 border border-emerald-400 rounded-full" />
+                        <div className="w-16 h-16 border border-brand-400 rounded-full" />
                       </div>
                       <span className="absolute bottom-3 px-3 py-1 bg-black/70 rounded-full text-[10px] text-white font-mono">
                         Reference Disc Target Zone (Ø 25mm)
@@ -382,7 +380,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
 
                     {isCapturingWhite && (
                       <div className="absolute inset-0 bg-black/60 backdrop-blur-2xs flex flex-col items-center justify-center text-white gap-2">
-                        <RefreshCw className="w-6 h-6 animate-spin text-emerald-400" />
+                        <RefreshCw className="w-6 h-6 animate-spin text-brand-400" />
                         <span className="font-semibold text-xs">Sampling Flash White Point &amp; Sensor Gains...</span>
                       </div>
                     )}
@@ -416,7 +414,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
                       <span className="text-[10px] text-slate-500 uppercase font-semibold block">
                         Flash CCT (Kelvin)
                       </span>
-                      <span className="font-mono font-bold text-emerald-700 text-sm block mt-0.5">
+                      <span className="font-mono font-bold text-brand-600 text-sm block mt-0.5">
                         {colorTemp} K
                       </span>
                       <span className="text-[10px] text-slate-400">LED Spectrum</span>
@@ -451,7 +449,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
                       type="button"
                       onClick={handlePerformWhiteCalibration}
                       disabled={isCapturingWhite}
-                      className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-xs transition-colors disabled:opacity-50"
+                      className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 bg-brand-600 hover:bg-brand-700 text-white rounded-xl font-bold shadow-xs transition-colors disabled:opacity-50"
                     >
                       <Sun className="w-4 h-4 text-amber-300" />
                       <span>
@@ -475,7 +473,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
                   {calibratedSuccessfully && (
                     <div className={`p-2.5 rounded-lg border flex items-center gap-2 font-semibold text-xs ${
                       activeProfile.isActive
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        ? 'bg-brand-50 border-brand-200 text-brand-800'
                         : 'bg-amber-50 border-amber-200 text-amber-800'
                     }`}>
                       <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -491,177 +489,35 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
             </div>
           )}
 
-          {activeTab === 'chamber_blueprint' && (
-            <div className="space-y-6 text-xs">
-              {/* 3D Chamber Diagram & Architectural Features */}
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
-                <div className="md:col-span-7 space-y-4">
-                  <div className="p-5 rounded-2xl bg-slate-950 text-white space-y-4 border border-slate-800 shadow-md">
-                    <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                      <div className="font-bold text-sm text-emerald-400 flex items-center gap-2">
-                        <Box className="w-4 h-4" />
-                        <span>CottonChamber OptiDark v2.4 (CAD Schematic)</span>
-                      </div>
-                      <span className="text-[10px] font-mono text-slate-400">100% Infill PETG</span>
-                    </div>
-
-                    {/* Chamber Cross-Section Diagram SVG */}
-                    <div className="relative w-full aspect-16/9 bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center p-3 border border-slate-800">
-                      <svg viewBox="0 0 320 180" className="w-full h-full">
-                        {/* Outer light baffle enclosure */}
-                        <path
-                          d="M 50,20 L 270,20 L 270,160 L 50,160 Z"
-                          fill="#1e293b"
-                          stroke="#475569"
-                          strokeWidth="2"
-                        />
-                        {/* Inner diffuse cavity */}
-                        <path
-                          d="M 70,36 L 250,36 L 250,144 L 70,144 Z"
-                          fill="#0f172a"
-                          stroke="#38bdf8"
-                          strokeWidth="1.5"
-                          strokeDasharray="3,3"
-                        />
-                        {/* Smartphone camera aperture */}
-                        <rect x="85" y="10" width="30" height="26" fill="#10b981" rx="2" />
-                        <text x="100" y="26" fontSize="7" fill="white" textAnchor="middle" fontFamily="sans-serif">
-                          Lens
-                        </text>
-
-                        {/* Flash diffuser channel */}
-                        <rect x="135" y="10" width="22" height="26" fill="#f59e0b" rx="2" />
-                        <text x="146" y="26" fontSize="7" fill="white" textAnchor="middle" fontFamily="sans-serif">
-                          Flash
-                        </text>
-
-                        {/* Integrating reflection baffle ring */}
-                        <path
-                          d="M 130,50 Q 160,85 190,50"
-                          fill="none"
-                          stroke="#fcd34d"
-                          strokeWidth="2"
-                        />
-                        <text x="160" y="72" fontSize="6" fill="#fef08a" textAnchor="middle" fontFamily="sans-serif">
-                          Diffuse PTFE Baffle
-                        </text>
-
-                        {/* Stem cut specimen in collet */}
-                        <rect x="142" y="105" width="36" height="40" fill="#fef9c3" stroke="#84cc16" strokeWidth="1.5" rx="3" />
-                        <circle cx="160" cy="125" r="14" fill="#fef08a" stroke="#d97706" strokeWidth="1" />
-                        <circle cx="160" cy="125" r="4" fill="#ffffff" />
-                        <text x="160" y="156" fontSize="7" fill="#64748b" textAnchor="middle" fontFamily="sans-serif">
-                          Stem Specimen (Ø 14mm)
-                        </text>
-
-                        {/* Slide-in White Reference Disc Slot */}
-                        <rect x="220" y="100" width="45" height="12" fill="#ffffff" stroke="#94a3b8" strokeWidth="1" rx="2" />
-                        <text x="242" y="109" fontSize="6" fill="#0f172a" textAnchor="middle" fontFamily="sans-serif">
-                          White Disc Slot
-                        </text>
-
-                        {/* Dimension callouts */}
-                        <line x1="285" y1="20" x2="285" y2="160" stroke="#06b6d4" strokeWidth="1" />
-                        <text x="305" y="94" fontSize="8" fill="#06b6d4" textAnchor="middle" fontFamily="monospace">
-                          35mm
-                        </text>
-                      </svg>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3 text-[11px] text-slate-300">
-                      <div>
-                        <strong className="text-white block">Focal Distance:</strong>
-                        <span>35.0 mm (Fixed macro plane)</span>
-                      </div>
-                      <div>
-                        <strong className="text-white block">Light Attenuation:</strong>
-                        <span>&gt; 60 dB (0% sunlight penetration)</span>
-                      </div>
-                      <div>
-                        <strong className="text-white block">Collet Clamp:</strong>
-                        <span>Holds 8 mm – 22 mm cotton stems</span>
-                      </div>
-                      <div>
-                        <strong className="text-white block">Internal Baffle:</strong>
-                        <span>Converts point flash to ring light</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Print Specs & Code */}
-                <div className="md:col-span-5 space-y-4">
-                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                    <h5 className="font-bold text-slate-900">3D Printing Slicer Recommendations</h5>
-                    <ul className="space-y-1.5 text-slate-600 text-[11px]">
-                      <li>• <strong>Filament:</strong> Matte Carbon Black PETG (or matte black PLA).</li>
-                      <li>• <strong>Infill:</strong> 100% Concentric infill to ensure absolute opacity.</li>
-                      <li>• <strong>Layer Height:</strong> 0.16 mm for precision screw threads and bayonet clips.</li>
-                      <li>• <strong>Diffuser Insert:</strong> Cut 0.8 mm natural PTFE sheet or print single-wall white PETG.</li>
-                    </ul>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleDownloadScad}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold text-xs transition-colors"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Download .SCAD File</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCopyCode}
-                      className="px-3 py-2 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg font-semibold text-xs transition-colors flex items-center gap-1"
-                    >
-                      {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedCode ? 'Copied' : 'Copy Code'}</span>
-                    </button>
-                  </div>
-
-                  <div>
-                    <label className="block text-slate-500 text-[10px] uppercase font-bold mb-1">
-                      Parametric OpenSCAD Source
-                    </label>
-                    <pre className="p-3 bg-slate-950 text-emerald-400 rounded-xl text-[10px] font-mono overflow-x-auto max-h-48 border border-slate-800">
-                      {CHAMBER_SPECIFICATIONS.openScadScript}
-                    </pre>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
           {activeTab === 'protocol' && (
             <div className="space-y-4 text-xs text-slate-600 leading-relaxed">
-              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2 text-emerald-950">
-                <h4 className="font-bold text-sm text-emerald-900 flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-emerald-700" />
-                  <span>The OptiDark Standardization Protocol</span>
+              <div className="p-4 bg-brand-50 border border-brand-200 rounded-xl space-y-2 text-brand-950">
+                <h4 className="font-bold text-sm text-brand-900 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-brand-600" />
+                  <span>Mandatory OptiDark Chamber Protocol</span>
                 </h4>
                 <p>
-                  Measuring subtle vascular discoloration (such as pale olive-brown Verticillium flecks vs healthy ivory xylem) in open field conditions is notoriously vulnerable to ambient light shifts: cloudy skies, direct 12:00 PM sunlight, or tractor shadow.
+                  Measuring subtle vascular discoloration (such as pale olive-brown Verticillium flecks vs healthy ivory xylem) in open field conditions is highly vulnerable to ambient light shifts from clouds, direct sunlight, or shadows. <strong>The provided OptiDark chamber must always be used</strong> for every calibration and stem capture to block ambient light and normalize flash illumination.
                 </p>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
                 <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
-                  <strong className="text-slate-900 block">Step 1: Chamber Fitment</strong>
+                  <strong className="text-slate-900 block">Step 1: Attach Provided Chamber</strong>
                   <p className="text-[11px]">
-                    Snap the 3D-printed chamber over your phone’s camera and LED flash. The internal diffuser aligns directly with the flash aperture.
+                    Fit the provided OptiDark chamber securely over your phone&apos;s rear camera and LED flash before starting. Always keep it mounted to eliminate outside light.
                   </p>
                 </div>
                 <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
                   <strong className="text-slate-900 block">Step 2: Reference Disc Calibration</strong>
                   <p className="text-[11px]">
-                    Slide the supplied 99% diffuse white disc into the calibration slot. Run the 1-second flash capture to compute your sensor&apos;s chromatic adaptation matrix.
+                    Slide the supplied 99% diffuse white disc into the OptiDark chamber slot. Run the flash capture to compute your sensor&apos;s chromatic adaptation gains.
                   </p>
                 </div>
                 <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
-                  <strong className="text-slate-900 block">Step 3: High-Throughput Field Scouting</strong>
+                  <strong className="text-slate-900 block">Step 3: Normalized Field Captures</strong>
                   <p className="text-[11px]">
-                    Insert freshly cut cotton stems into the collet. Every cut is imaged in 100% light-tight darkness with calibrated flash illumination.
+                    Insert every freshly cut cotton stem into the OptiDark chamber before taking a photo. Every capture must use the chamber and phone flash so lighting remains fully normalized across all samples.
                   </p>
                 </div>
               </div>
@@ -677,7 +533,7 @@ export const ChamberCalibrationModal: React.FC<ChamberCalibrationModalProps> = (
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition-colors"
+            className="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-bold transition-colors"
           >
             Done
           </button>

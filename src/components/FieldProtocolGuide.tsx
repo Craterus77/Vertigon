@@ -1,5 +1,5 @@
 import React from 'react';
-import { BookOpen, Scissors, Calendar, AlertOctagon, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { BookOpen, Scissors, Calendar, Box, ShieldAlert } from 'lucide-react';
 
 export const FieldProtocolGuide: React.FC = () => {
   return (
@@ -14,7 +14,7 @@ export const FieldProtocolGuide: React.FC = () => {
       {/* 1. Standard CRDC / USDA Vascular Browning Index (VBI) Rubric */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-5">
         <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-          <BookOpen className="w-4 h-4 text-emerald-600" />
+          <BookOpen className="w-4 h-4 text-brand-600" />
           <span>Vascular Browning Index (VBI) Rating Rubric</span>
         </h3>
 
@@ -90,7 +90,7 @@ export const FieldProtocolGuide: React.FC = () => {
       {/* 2. Pathological Differential Matrix */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-          <ShieldAlert className="w-4 h-4 text-emerald-600" />
+          <ShieldAlert className="w-4 h-4 text-brand-600" />
           <span>Pathological Differential Matrix</span>
         </h3>
 
@@ -99,7 +99,7 @@ export const FieldProtocolGuide: React.FC = () => {
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[10px]">
                 <th className="py-3 px-4">Diagnostic Feature</th>
-                <th className="py-3 px-4 text-emerald-950 bg-emerald-50/50">Verticillium Wilt (V. dahliae)</th>
+                <th className="py-3 px-4 text-brand-900 bg-brand-50/70">Verticillium Wilt (V. dahliae)</th>
                 <th className="py-3 px-4 text-rose-950 bg-rose-50/50">Fusarium Wilt (FOV)</th>
                 <th className="py-3 px-4">Charcoal Rot (M. phaseolina)</th>
               </tr>
@@ -107,7 +107,7 @@ export const FieldProtocolGuide: React.FC = () => {
             <tbody className="divide-y divide-slate-100">
               <tr>
                 <td className="py-3 px-4 font-semibold text-slate-700">Cut Staining Pattern</td>
-                <td className="py-3 px-4 text-slate-800 bg-emerald-50/20">
+                <td className="py-3 px-4 text-slate-800 bg-brand-50/30">
                   Pale olive-brown to tan flecks or concentric ring bands in xylem.
                 </td>
                 <td className="py-3 px-4 text-slate-800 bg-rose-50/20">
@@ -119,7 +119,7 @@ export const FieldProtocolGuide: React.FC = () => {
               </tr>
               <tr>
                 <td className="py-3 px-4 font-semibold text-slate-700">Pith Involvement</td>
-                <td className="py-3 px-4 text-emerald-800 font-bold bg-emerald-50/20">
+                <td className="py-3 px-4 text-brand-800 font-bold bg-brand-50/30">
                   Rare. Pith remains clear white or light green.
                 </td>
                 <td className="py-3 px-4 text-rose-800 font-bold bg-rose-50/20">
@@ -131,7 +131,7 @@ export const FieldProtocolGuide: React.FC = () => {
               </tr>
               <tr>
                 <td className="py-3 px-4 font-semibold text-slate-700">Cut Elevation Behavior</td>
-                <td className="py-3 px-4 text-slate-800 bg-emerald-50/20">
+                <td className="py-3 px-4 text-slate-800 bg-brand-50/30">
                   Staining strongest at cotyledonary node; tapers upward into canopy.
                 </td>
                 <td className="py-3 px-4 text-slate-800 bg-rose-50/20">
@@ -143,7 +143,7 @@ export const FieldProtocolGuide: React.FC = () => {
               </tr>
               <tr>
                 <td className="py-3 px-4 font-semibold text-slate-700">Foliar Signature</td>
-                <td className="py-3 px-4 text-slate-800 bg-emerald-50/20">
+                <td className="py-3 px-4 text-slate-800 bg-brand-50/30">
                   Interveinal chlorosis (&quot;tiger stripe&quot; pattern), marginal necrosis.
                 </td>
                 <td className="py-3 px-4 text-slate-800 bg-rose-50/20">
@@ -161,11 +161,11 @@ export const FieldProtocolGuide: React.FC = () => {
       {/* 3. Field Sampling Protocol Best Practices */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-          <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-sm">
+          <div className="w-8 h-8 rounded-lg bg-brand-100 text-brand-700 flex items-center justify-center font-bold text-sm">
             1
           </div>
           <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <Scissors className="w-4 h-4 text-emerald-600" />
+            <Scissors className="w-4 h-4 text-brand-600" />
             <span>Cut Height & Knife Hygiene</span>
           </h4>
           <p className="text-xs text-slate-600 leading-relaxed">
@@ -174,11 +174,11 @@ export const FieldProtocolGuide: React.FC = () => {
         </div>
 
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-          <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-sm">
+          <div className="w-8 h-8 rounded-lg bg-brand-100 text-brand-700 flex items-center justify-center font-bold text-sm">
             2
           </div>
           <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-emerald-600" />
+            <Calendar className="w-4 h-4 text-brand-600" />
             <span>Optimal Scouting Window</span>
           </h4>
           <p className="text-xs text-slate-600 leading-relaxed">
@@ -187,15 +187,15 @@ export const FieldProtocolGuide: React.FC = () => {
         </div>
 
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-          <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-sm">
+          <div className="w-8 h-8 rounded-lg bg-brand-100 text-brand-700 flex items-center justify-center font-bold text-sm">
             3
           </div>
           <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <AlertOctagon className="w-4 h-4 text-emerald-600" />
-            <span>Neutral Lighting Target</span>
+            <Box className="w-4 h-4 text-brand-600" />
+            <span>Mandatory OptiDark Chamber</span>
           </h4>
           <p className="text-xs text-slate-600 leading-relaxed">
-            Position the cut stem face perpendicular to the camera lens against a neutral white or gray field clipboard. Avoid direct overhead sunlight glare; shaded ambient natural light provides optimal contrast for CV xylem segmentation.
+            Always attach the <strong>provided OptiDark chamber</strong> over your phone&apos;s camera and LED flash before capturing any stem cut. Do not image cuts in open sunlight or shaded ambient light—the chamber eliminates external glare and normalizes flash illumination for accurate xylem segmentation.
           </p>
         </div>
       </div>

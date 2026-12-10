@@ -124,7 +124,7 @@ export const EpidemiologyAnalytics: React.FC<EpidemiologyAnalyticsProps> = ({ sa
         <div className="lg:col-span-7 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Activity className="w-4 h-4 text-emerald-600" />
+              <Activity className="w-4 h-4 text-brand-600" />
               <span>Severity Grade Distribution (CRDC / USDA 0–5 Scale)</span>
             </h3>
             <span className="text-xs font-mono text-slate-500">n = {samples.length}</span>
@@ -169,7 +169,7 @@ export const EpidemiologyAnalytics: React.FC<EpidemiologyAnalyticsProps> = ({ sa
         {/* Etiology Breakdown & Fiber Quality Risk (5 cols) */}
         <div className="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-5">
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+            <ShieldCheck className="w-4 h-4 text-brand-600" />
             <span>Pathological Etiology Breakdown</span>
           </h3>
 
@@ -230,7 +230,7 @@ export const EpidemiologyAnalytics: React.FC<EpidemiologyAnalyticsProps> = ({ sa
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Map className="w-4 h-4 text-emerald-600" />
+              <Map className="w-4 h-4 text-brand-600" />
               <span>Spatial Field Transect Heatmap (Block Distribution)</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">

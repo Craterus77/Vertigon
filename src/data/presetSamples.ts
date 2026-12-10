@@ -95,32 +95,6 @@ export const PRESET_STEM_METADATA: Omit<PresetStemSample, 'dataUrl'>[] = [
     clinicalNotes: 'Real field stem cut with clean creamy-greenish xylem and intact cambium; zero necrotic vascular browning.',
     isRealSample: true,
     imagePath: '/assets/aistudio/stem1-5_8ed20eb0.png'
-  },
-  {
-    id: 'sample-grade-5-fov',
-    name: 'Ref F: Fusarium Core Collapse (Grade 5)',
-    cultivar: 'Stoneville ST 4990',
-    fieldId: 'Reference Differential',
-    cutLocation: 'Cotyledonary node (2.0 cm above soil)',
-    growthStage: 'Peak Boll Fill (70 DAS)',
-    targetGrade: 5,
-    expectedVbi: 86.5,
-    expectedDiagnosis: 'Suspected Fusarium Wilt (Pith Core Invasion)',
-    pathogen: 'Fusarium oxysporum f. sp. vasinfectum (FOV)',
-    clinicalNotes: 'Reference differential showing chocolate-brown to black discoloration penetrating directly into central pith.'
-  },
-  {
-    id: 'sample-charcoal-rot',
-    name: 'Ref G: Charcoal Rot (Macrophomina)',
-    cultivar: 'Phytogen PHY 480',
-    fieldId: 'Reference Differential',
-    cutLocation: 'Soil line / Crown node',
-    growthStage: 'Drought-Stressed Cutout',
-    targetGrade: 4,
-    expectedVbi: 52.0,
-    expectedDiagnosis: 'Suspected Charcoal Rot (Microsclerotia Present)',
-    pathogen: 'Macrophomina phaseolina',
-    clinicalNotes: 'Reference differential showing ash-grey xylem discoloration with black pepper-like microsclerotia.'
   }
 ];
 

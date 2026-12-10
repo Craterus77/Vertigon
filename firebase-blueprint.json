@@ -1,0 +1,280 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private scout user profile storing authenticated identity metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["scout", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted server-managed admin marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["grantedAt"]
+    },
+    "StemSample": {
+      "title": "StemSample",
+      "description": "Centralized cotton stem cross-section diagnostic record without user PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uploaderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["central", "private"]
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "sampleOrigin": {
+          "type": "string",
+          "enum": ["field_survey", "real_reference", "synthetic_demo"]
+        },
+        "fieldId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "cultivar": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "cutHeight": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "growthStage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "gpsLatitude": {
+          "type": "number"
+        },
+        "gpsLongitude": {
+          "type": "number"
+        },
+        "severityGrade": {
+          "type": "integer"
+        },
+        "browningPercentage": {
+          "type": "number"
+        },
+        "pithInvasionRatio": {
+          "type": "number"
+        },
+        "concentricityScore": {
+          "type": "number"
+        },
+        "occludedAreaMm2": {
+          "type": "number"
+        },
+        "estimatedDiameterMm": {
+          "type": "number"
+        },
+        "scaleIsAssumed": {
+          "type": "boolean"
+        },
+        "calibrationApplied": {
+          "type": "boolean"
+        },
+        "stemDetected": {
+          "type": "boolean"
+        },
+        "presumptiveDiagnosis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "confidence": {
+          "type": "number"
+        },
+        "thumbnailDataUrl": {
+          "type": "string",
+          "maxLength": 90000
+        },
+        "hasFullPhoto": {
+          "type": "boolean"
+        },
+        "localDeviceSaved": {
+          "type": "boolean"
+        },
+        "capturedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "uploaderName",
+        "visibility",
+        "filename",
+        "sampleOrigin",
+        "fieldId",
+        "cultivar",
+        "cutHeight",
+        "growthStage",
+        "notes",
+        "severityGrade",
+        "browningPercentage",
+        "pithInvasionRatio",
+        "concentricityScore",
+        "occludedAreaMm2",
+        "estimatedDiameterMm",
+        "scaleIsAssumed",
+        "calibrationApplied",
+        "stemDetected",
+        "presumptiveDiagnosis",
+        "confidence",
+        "thumbnailDataUrl",
+        "hasFullPhoto",
+        "localDeviceSaved",
+        "capturedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StemSampleMedia": {
+      "title": "StemSampleMedia",
+      "description": "Write-once compressed photo payload linked to a central StemSample document.",
+      "type": "object",
+      "properties": {
+        "sampleId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp"]
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 750000
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "byteSize": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sampleId",
+        "ownerId",
+        "mimeType",
+        "imageDataUrl",
+        "width",
+        "height",
+        "byteSize",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private authenticated scout profiles isolated strictly to owner or admin."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Server-managed administrator role markers."
+    },
+    "/stemSamples/{sampleId}": {
+      "schema": { "$ref": "#/entities/StemSample" },
+      "description": "Centralized field stem cut diagnostic records uploaded across deployed devices."
+    },
+    "/stemSamples/{sampleId}/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/StemSampleMedia" },
+      "description": "Write-once compressed full stem cut photos linked atomically to parent stemSamples."
+    }
+  }
+}

@@ -14,8 +14,13 @@ import {
   ShieldCheck,
   RefreshCw,
   Plus,
-  Box
+  Box,
+  Cloud,
+  CloudOff,
+  HardDriveDownload,
+  FolderOpen
 } from 'lucide-react';
+import { User } from 'firebase/auth';
 import {
   CvCalibrationConfig,
   CvMasks,
@@ -27,17 +32,29 @@ import {
 import { PhoneSensorProfile } from '../types/chamber';
 import { CottonCvProcessor, DEFAULT_CALIBRATION } from '../utils/stemCvEngine';
 import { getPresetStemSamples, PresetStemSample } from '../data/presetSamples';
+import {
+  buildStemPhotoFilename,
+  savePhotoToLocalDrive,
+  savePhotoToPhoneGallery,
+  supportsLocalDirectoryPicker
+} from '../utils/localPhotoDrive';
 import { CalibrationDrawer } from './CalibrationDrawer';
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { CielabSpectralAnalysis } from './CielabSpectralAnalysis';
 import { ChamberCalibrationModal } from './ChamberCalibrationModal';
 
 interface StemInspectorProps {
-  onSaveToSurvey: (sample: StemSampleRecord) => void;
+  onSaveToSurvey: (sample: StemSampleRecord) => Promise<{ cloudSynced: boolean }> | void;
   isAiReady: boolean;
   inspectedSample?: StemSampleRecord | null;
   sensorProfile: PhoneSensorProfile;
   onSaveSensorProfile: (profile: PhoneSensorProfile) => void;
+  user: User | null;
+  onSignIn: () => void;
+  autoSaveLocal: boolean;
+  onToggleAutoSaveLocal: (enabled: boolean) => void;
+  localFolderName: string | null;
+  onPickLocalFolder: () => void;
 }
 
 export const StemInspector: React.FC<StemInspectorProps> = ({
@@ -45,7 +62,13 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
   isAiReady,
   inspectedSample,
   sensorProfile,
-  onSaveSensorProfile
+  onSaveSensorProfile,
+  user,
+  onSignIn,
+  autoSaveLocal,
+  onToggleAutoSaveLocal,
+  localFolderName,
+  onPickLocalFolder
 }) => {
   // Samples & selection
   const presets = getPresetStemSamples();
@@ -79,13 +102,25 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
   // Modals & drawers
   const [isCalibrationOpen, setIsCalibrationOpen] = useState(false);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState(false);
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const [storageFeedback, setStorageFeedback] = useState<string | null>(null);
+  const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pendingAutoArchiveRef = useRef<{
+    recordId: string;
+    filename: string;
+    imageSrc: string;
+    localSaved: boolean;
+  } | null>(null);
 
   const handleSaveSensorProfile = (newProfile: PhoneSensorProfile) => {
     onSaveSensorProfile(newProfile);
   };
+
+  // White-balance gains apply only to the user's own images, never to bundled reference samples
+  const isUserImage = !presets.some((p) => p.id === selectedPresetId);
+  const appliedProfile = isUserImage ? sensorProfile : undefined;
 
   // Load initial real stem preset (unless an inspected sample is already queued)
   useEffect(() => {
@@ -130,12 +165,45 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     img.crossOrigin = 'anonymous';
     img.onload = async () => {
       try {
-        const result = await CottonCvProcessor.analyzeImage(img, cvConfig, sensorProfile);
+        const result = await CottonCvProcessor.analyzeImage(img, cvConfig, appliedProfile);
         if (isMounted) {
           setCvMetrics(result.metrics);
           setMasks(result.masks);
           setColorAnalysis(result.colorAnalysis);
           setIsProcessingCv(false);
+
+          // Automatically archive newly captured/uploaded user photos to Central Cloud DB
+          const pending = pendingAutoArchiveRef.current;
+          if (pending && pending.imageSrc === currentImageSrc) {
+            pendingAutoArchiveRef.current = null;
+            const autoRecord: StemSampleRecord = {
+              id: pending.recordId,
+              filename: pending.filename,
+              thumbnailUrl: result.masks.annotatedDataUrl || currentImageSrc,
+              sourceImageUrl: currentImageSrc,
+              sampleOrigin: 'field_survey',
+              timestamp: new Date().toISOString(),
+              fieldId,
+              cultivar,
+              cutHeight,
+              growthStage,
+              gpsCoordinates: gpsCoords || undefined,
+              cvMetrics: result.metrics,
+              colorAnalysis: result.colorAnalysis,
+              masks: result.masks,
+              notes: notes || undefined,
+              localDeviceSaved: pending.localSaved
+            };
+
+            const res = await onSaveToSurvey(autoRecord);
+            if (!isMounted) return;
+            const localLabel = pending.localSaved ? 'Saved to local phone drive' : 'Kept in browser storage';
+            if (res && res.cloudSynced) {
+              setStorageFeedback(`${localLabel} & uploaded to Central Database.`);
+            } else {
+              setStorageFeedback(`${localLabel}. Sign in to upload to the Central Database.`);
+            }
+          }
         }
       } catch (err) {
         console.error('CV processing error:', err);
@@ -150,11 +218,13 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [currentImageSrc, cvConfig, sensorProfile]);
+  }, [currentImageSrc, cvConfig, appliedProfile]);
 
   // Handle Preset Selection
   const handleSelectPreset = (preset: PresetStemSample) => {
     setSelectedPresetId(preset.id);
+    setActiveRecordId(null);
+    setStorageFeedback(null);
     if (preset.dataUrl) {
       setCurrentImageSrc(preset.dataUrl);
       setFieldId(preset.fieldId);
@@ -166,7 +236,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     }
   };
 
-  // Handle User File Upload
+  // Handle User File Upload -> auto-save to local phone drive & queue central DB upload
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -174,22 +244,75 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     setSelectedPresetId('custom-upload');
     setAiReport(null);
     setAiError(null);
+    setStorageFeedback(null);
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       if (typeof event.target?.result === 'string') {
-        setCurrentImageSrc(event.target.result);
+        const dataUrl = event.target.result;
+        const recordId = `sample-${Date.now()}`;
+        const filename = file.name.endsWith('.jpg') || file.name.endsWith('.jpeg')
+          ? file.name
+          : buildStemPhotoFilename(fieldId, 'upload');
+
+        let localSaved = false;
+        if (autoSaveLocal) {
+          const localRes = await savePhotoToLocalDrive(dataUrl, filename);
+          localSaved = localRes.saved;
+        }
+
+        setActiveRecordId(recordId);
+        pendingAutoArchiveRef.current = {
+          recordId,
+          filename,
+          imageSrc: dataUrl,
+          localSaved
+        };
+        setCurrentImageSrc(dataUrl);
       }
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
-  // Handle Camera Capture
-  const handleCameraCapture = (dataUrl: string) => {
+  // Handle Camera Capture -> auto-save to local phone drive & queue central DB upload
+  const handleCameraCapture = async (dataUrl: string) => {
     setSelectedPresetId('camera-capture');
-    setCurrentImageSrc(dataUrl);
     setAiReport(null);
     setAiError(null);
+    setStorageFeedback(null);
+
+    const recordId = `sample-${Date.now()}`;
+    const filename = buildStemPhotoFilename(fieldId, 'cam');
+
+    let localSaved = false;
+    if (autoSaveLocal) {
+      const localRes = await savePhotoToLocalDrive(dataUrl, filename);
+      localSaved = localRes.saved;
+    }
+
+    setActiveRecordId(recordId);
+    pendingAutoArchiveRef.current = {
+      recordId,
+      filename,
+      imageSrc: dataUrl,
+      localSaved
+    };
+    setCurrentImageSrc(dataUrl);
+  };
+
+  // Explicit Save Photo to Phone Gallery / Drive button
+  const handleManualSavePhotoToPhone = async () => {
+    if (!currentImageSrc) return;
+    const filename = buildStemPhotoFilename(fieldId, 'cut');
+    const result = await savePhotoToPhoneGallery(currentImageSrc, filename);
+    if (result.saved) {
+      setStorageFeedback(
+        result.method === 'folder' && result.folderName
+          ? `Photo saved to local folder "${result.folderName}" (${result.filename}).`
+          : `Photo saved to your device (${result.filename}).`
+      );
+    }
   };
 
   // Fetch Geolocation
@@ -278,8 +401,8 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     }
   };
 
-  // Save current inspection to field survey records
-  const handleSaveSample = () => {
+  // Save current inspection to field survey records & Central Cloud DB
+  const handleSaveSample = async () => {
     if (!cvMetrics || !cvMetrics.stemDetected) return;
 
     const matchedPreset = presets.find((p) => p.id === selectedPresetId);
@@ -289,9 +412,12 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
         : 'synthetic_demo'
       : inspectedSample?.sampleOrigin || 'field_survey';
 
+    const recordId = activeRecordId || `sample-${Date.now()}`;
+    const filename = buildStemPhotoFilename(fieldId);
+
     const record: StemSampleRecord = {
-      id: `sample-${Date.now()}`,
-      filename: `cut_${fieldId.replace(/\s+/g, '_')}_${Date.now().toString().slice(-4)}.jpg`,
+      id: recordId,
+      filename,
       thumbnailUrl: masks?.annotatedDataUrl || currentImageSrc,
       sourceImageUrl: currentImageSrc,
       sampleOrigin,
@@ -305,12 +431,18 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
       colorAnalysis: colorAnalysis || undefined,
       masks: masks || undefined,
       aiReport: aiReport || undefined,
-      notes: notes || undefined
+      notes: notes || undefined,
+      localDeviceSaved: autoSaveLocal
     };
 
-    onSaveToSurvey(record);
-    setSaveSuccessMsg(true);
-    setTimeout(() => setSaveSuccessMsg(false), 3000);
+    const res = await onSaveToSurvey(record);
+    setActiveRecordId(recordId);
+    setSaveSuccessMsg(
+      res && res.cloudSynced
+        ? 'Sample saved to Central Cloud Database and local device storage.'
+        : 'Sample saved locally on device. Sign in to sync to the Central Cloud Database.'
+    );
+    setTimeout(() => setSaveSuccessMsg(null), 4000);
   };
 
   const gradeInfo =
@@ -318,7 +450,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
       ? {
           label: 'No Stem Detected',
           tone: 'text-rose-700 bg-rose-50 border-rose-200',
-          description: 'No circular vascular cylinder with adequate contrast was found. Ensure cut stem is centered against chamber or cutout background.'
+          description: 'No circular vascular cylinder with adequate contrast was found. Ensure the cut stem is centered inside the provided OptiDark chamber with flash enabled.'
         }
       : cvMetrics
       ? CottonCvProcessor.getGradeLabel(cvMetrics.severityGrade)
@@ -345,37 +477,38 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
       {/* 1. Preset Stem Samples Bar */}
       <div>
-        <div className="flex items-center justify-between mb-3">
-          <div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
+          <div className="min-w-0">
             <h2 className="text-base font-bold text-slate-900">Reference Stem Cut Samples</h2>
             <p className="text-xs text-slate-500">
               Select standard pathological cuts to test vascular browning detection or load field samples.
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setIsChamberModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 shadow-2xs transition-colors"
-            >
-              <Box className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Chamber &amp; Disc Calibrate</span>
-            </button>
+          {/* Capture actions first; on phones they span the width as large tap targets */}
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setIsCameraOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-1.5 rounded-lg border border-brand-600 bg-brand-600 text-sm sm:text-xs font-semibold text-white hover:bg-brand-700 shadow-xs transition-colors"
             >
-              <Camera className="w-3.5 h-3.5 text-slate-600" />
+              <Camera className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               <span>Camera</span>
             </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-1.5 rounded-lg border border-slate-300 bg-white text-sm sm:text-xs font-semibold text-slate-700 hover:bg-brand-50 hover:border-brand-200 shadow-xs transition-colors"
             >
-              <Upload className="w-3.5 h-3.5 text-slate-600" />
+              <Upload className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-600" />
               <span>Upload Cut</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsChamberModalOpen(true)}
+              className="col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-lg border border-brand-200 bg-brand-50 text-xs font-semibold text-brand-700 hover:bg-brand-100 shadow-2xs transition-colors whitespace-nowrap"
+            >
+              <Box className="w-3.5 h-3.5 text-brand-600" />
+              <span>Chamber &amp; Disc Calibrate</span>
             </button>
             <input
               ref={fileInputRef}
@@ -387,8 +520,8 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
           </div>
         </div>
 
-        {/* Preset sample cards horizontal list */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+        {/* Preset sample cards: swipeable strip on phones, grid from sm up */}
+        <div className="flex gap-3 overflow-x-auto snap-x snap-mandatory pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 sm:pb-0 sm:overflow-visible sm:grid sm:grid-cols-3 lg:grid-cols-5">
           {presets.map((preset) => {
             const isSelected = selectedPresetId === preset.id;
             return (
@@ -396,10 +529,10 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                 key={preset.id}
                 type="button"
                 onClick={() => handleSelectPreset(preset)}
-                className={`text-left p-2.5 rounded-xl border transition-all ${
+                className={`w-28 shrink-0 snap-start sm:w-auto text-left p-2.5 rounded-xl border transition-all ${
                   isSelected
-                    ? 'border-emerald-600 bg-emerald-50/40 shadow-xs ring-1 ring-emerald-600'
-                    : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+                    ? 'border-brand-600 bg-brand-50/70 shadow-xs ring-1 ring-brand-600'
+                    : 'border-slate-200 bg-white hover:border-brand-300 hover:bg-brand-50/30'
                 }`}
               >
                 <div className="aspect-square w-full rounded-lg bg-slate-100 overflow-hidden mb-2 border border-slate-200">
@@ -414,13 +547,65 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                 </div>
                 <div className="text-[11px] font-bold text-slate-900 truncate">{preset.name.split(':')[0]}</div>
                 <div className="text-[10px] text-slate-500 truncate">{preset.expectedDiagnosis.split('(')[0]}</div>
-                <div className="text-[10px] font-mono text-emerald-700 mt-1">
+                <div className="text-[10px] font-mono text-brand-600 font-semibold mt-1">
                   Grade {preset.targetGrade} · {preset.expectedVbi}% VBI
                 </div>
               </button>
             );
           })}
         </div>
+        {/* Dual Storage Status Strip: Central Cloud DB + Local Phone Drive */}
+        <div className="mt-4 p-3 rounded-xl bg-white border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            {user ? (
+              <span className="inline-flex items-center gap-1.5 text-brand-800 font-semibold">
+                <Cloud className="w-4 h-4 text-brand-600" />
+                <span>Central Database Connected · Photos auto-upload</span>
+              </span>
+            ) : (
+              <div className="inline-flex items-center gap-2 text-slate-600">
+                <CloudOff className="w-4 h-4 text-amber-500" />
+                <span>Sign in to auto-upload photos to the Central Database</span>
+                <button
+                  type="button"
+                  onClick={onSignIn}
+                  className="px-2.5 py-1 rounded-md bg-brand-600 hover:bg-brand-700 text-white font-bold text-[11px] transition-colors"
+                >
+                  Sign In
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-slate-700 font-medium">
+              <input
+                type="checkbox"
+                checked={autoSaveLocal}
+                onChange={(e) => onToggleAutoSaveLocal(e.target.checked)}
+                className="rounded border-slate-300 text-brand-600 focus:ring-brand-600"
+              />
+              <span>Auto-save to phone drive{localFolderName ? ` (${localFolderName})` : ''}</span>
+            </label>
+            {supportsLocalDirectoryPicker() && (
+              <button
+                type="button"
+                onClick={onPickLocalFolder}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-brand-50 hover:border-brand-200 text-[11px] font-semibold text-slate-700 transition-colors"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-brand-600" />
+                <span>{localFolderName ? 'Change Folder' : 'Pick Folder'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {storageFeedback && (
+          <div className="mt-2.5 px-3.5 py-2 rounded-lg bg-brand-50 border border-brand-200 text-xs font-medium text-brand-900 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-brand-600 shrink-0" />
+            <span>{storageFeedback}</span>
+          </div>
+        )}
       </div>
 
       {/* 2. Main Inspection Workspace: 2-Column Split Console */}
@@ -431,13 +616,13 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
             {/* Viewport Control Bar */}
             <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/60">
               {/* View Mode Segmented Tabs */}
-              <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+              <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg max-w-full overflow-x-auto [&>button]:whitespace-nowrap [&>button]:shrink-0">
                 <button
                   type="button"
                   onClick={() => setViewMode('annotated')}
                   className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors ${
                     viewMode === 'annotated'
-                      ? 'bg-white text-emerald-800 shadow-xs'
+                      ? 'bg-white text-brand-700 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -489,15 +674,28 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                 </button>
               </div>
 
-              {/* Calibration button */}
-              <button
-                type="button"
-                onClick={() => setIsCalibrationOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors"
-              >
-                <Sliders className="w-3.5 h-3.5 text-slate-500" />
-                <span>Calibrate CV</span>
-              </button>
+              {/* Viewport Right Actions */}
+              <div className="flex items-center gap-2">
+                {currentImageSrc && (
+                  <button
+                    type="button"
+                    onClick={handleManualSavePhotoToPhone}
+                    title="Save photo to phone gallery or local drive"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-brand-700 bg-brand-50 hover:bg-brand-100 border border-brand-200 rounded-lg shadow-2xs transition-colors"
+                  >
+                    <HardDriveDownload className="w-3.5 h-3.5 text-brand-600" />
+                    <span>Save to Phone</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsCalibrationOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors"
+                >
+                  <Sliders className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Calibrate CV</span>
+                </button>
+              </div>
             </div>
 
             {/* Canvas Viewport Frame */}
@@ -533,7 +731,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
               {/* Processing Spinner */}
               {isProcessingCv && (
                 <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-2xs flex items-center justify-center text-white text-xs font-medium gap-2">
-                  <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
+                  <RefreshCw className="w-4 h-4 animate-spin text-brand-300" />
                   <span>Segmenting vascular cylinder...</span>
                 </div>
               )}
@@ -588,8 +786,9 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
         <div className="lg:col-span-5 space-y-6">
           {/* Severity & Presumptive Verdict Card */}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
+            {/* Grade badge sits above the heading so long diagnoses never collide with it */}
+            <div className="flex flex-col-reverse items-start gap-2">
+              <div className="min-w-0">
                 <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
                   Computer Vision Diagnostic Verdict
                 </span>
@@ -597,7 +796,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                   {cvMetrics?.presumptiveDiagnosis || 'Analyzing Stem Cut...'}
                 </h3>
               </div>
-              <div className={`px-3 py-1 rounded-full text-xs font-bold border shrink-0 ${gradeInfo.tone}`}>
+              <div className={`shrink-0 px-3 py-1 rounded-full text-xs font-bold border whitespace-nowrap ${gradeInfo.tone}`}>
                 {gradeInfo.label}
               </div>
             </div>
@@ -635,16 +834,16 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                 type="button"
                 onClick={handleRunAiDiagnosis}
                 disabled={isLoadingAi || !currentImageSrc}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl shadow-xs transition-colors disabled:opacity-50"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-brand-950 hover:bg-brand-900 text-white text-xs font-bold rounded-xl shadow-xs transition-colors disabled:opacity-50"
               >
                 {isLoadingAi ? (
                   <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-brand-300" />
                     <span>Consulting Gemini Pathologist...</span>
                   </>
                 ) : (
                   <>
-                    <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                    <Sparkles className="w-3.5 h-3.5 text-brand-300" />
                     <span>Run Deep Pathological AI Diagnosis</span>
                   </>
                 )}
@@ -661,13 +860,13 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
 
           {/* Deep Pathological AI Diagnosis Details (when loaded) */}
           {aiReport && (
-            <div className="bg-white rounded-2xl border border-emerald-200 p-6 shadow-xs space-y-4">
-              <div className="flex items-center justify-between border-b border-emerald-100 pb-3">
+            <div className="bg-white rounded-2xl border border-brand-200 p-6 shadow-xs space-y-4">
+              <div className="flex items-center justify-between border-b border-brand-100 pb-3">
                 <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                  <ShieldCheck className="w-5 h-5 text-brand-600" />
                   <h4 className="text-sm font-bold text-slate-900">Pathological AI Diagnosis</h4>
                 </div>
-                <span className="text-xs font-mono font-semibold text-emerald-700">
+                <span className="text-xs font-mono font-semibold text-brand-700">
                   {Math.round(aiReport.confidenceScore * 100)}% Confidence
                 </span>
               </div>
@@ -675,10 +874,10 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
               <div>
                 <span className="text-xs text-slate-500 block">Primary Pathogen / Etiology:</span>
                 <div className="text-base font-bold text-slate-900">{aiReport.primaryDiagnosis}</div>
-                <div className="text-xs font-mono italic text-emerald-800">{aiReport.pathogenScientificName}</div>
+                <div className="text-xs font-mono italic text-brand-700">{aiReport.pathogenScientificName}</div>
               </div>
 
-              <div className="p-3 bg-emerald-50/50 rounded-xl border border-emerald-100 text-xs text-slate-700 leading-relaxed">
+              <div className="p-3 bg-brand-50/70 rounded-xl border border-brand-100 text-xs text-slate-700 leading-relaxed">
                 <strong className="text-slate-900 font-semibold block mb-1">Differential Reasoning:</strong>
                 {aiReport.differentialDiagnosisSummary}
               </div>
@@ -731,7 +930,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
           {/* Field Scout Metadata & Save to Survey */}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
             <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Activity className="w-4 h-4 text-emerald-600" />
+              <Activity className="w-4 h-4 text-brand-600" />
               <span>Field Sampling Parameters</span>
             </h4>
 
@@ -742,7 +941,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                   type="text"
                   value={fieldId}
                   onChange={(e) => setFieldId(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 text-slate-900 font-medium"
+                  className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600 text-slate-900 font-medium"
                 />
               </div>
 
@@ -752,7 +951,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                   type="text"
                   value={cultivar}
                   onChange={(e) => setCultivar(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 text-slate-900 font-medium"
+                  className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600 text-slate-900 font-medium"
                 />
               </div>
 
@@ -761,7 +960,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                 <select
                   value={cutHeight}
                   onChange={(e) => setCutHeight(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 text-slate-900 font-medium bg-white"
+                  className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600 text-slate-900 font-medium bg-white"
                 >
                   <option value="Cotyledonary node (2.5 cm)">Cotyledonary node (2.5 cm)</option>
                   <option value="5 cm above soil">5 cm above soil</option>
@@ -775,7 +974,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                 <select
                   value={growthStage}
                   onChange={(e) => setGrowthStage(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 text-slate-900 font-medium bg-white"
+                  className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600 text-slate-900 font-medium bg-white"
                 >
                   <option value="Early Squaring">Early Squaring</option>
                   <option value="Peak Flowering">Peak Flowering</option>
@@ -792,7 +991,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                 <button
                   type="button"
                   onClick={handleFetchGps}
-                  className="inline-flex items-center gap-1.5 text-emerald-700 hover:text-emerald-800 font-semibold"
+                  className="inline-flex items-center gap-1.5 text-brand-600 hover:text-brand-800 font-semibold"
                 >
                   <MapPin className="w-3.5 h-3.5" />
                   <span>{gpsCoords ? `GPS: ${gpsCoords.latitude}, ${gpsCoords.longitude}` : 'Tag GPS Location'}</span>
@@ -813,7 +1012,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Observed foliar chlorosis, irrigation status, weed pressure..."
-                className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 text-xs text-slate-900"
+                className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600 text-xs text-slate-900"
               />
             </div>
 
@@ -822,16 +1021,16 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
               type="button"
               onClick={handleSaveSample}
               disabled={!cvMetrics || !cvMetrics.stemDetected}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors disabled:opacity-50"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Record Cut to Field Survey Log</span>
             </button>
 
             {saveSuccessMsg && (
-              <div className="flex items-center gap-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs font-semibold text-emerald-800">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>Sample saved to field survey log (persisted locally across refreshes).</span>
+              <div className="flex items-center gap-2 p-2.5 bg-brand-50 border border-brand-200 rounded-lg text-xs font-semibold text-brand-800">
+                <CheckCircle2 className="w-4 h-4 text-brand-600 shrink-0" />
+                <span>{saveSuccessMsg}</span>
               </div>
             )}
           </div>
@@ -858,7 +1057,7 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
         onCapture={handleCameraCapture}
       />
 
-      {/* 3D Printed Chamber & Sensor White Balance Calibration Modal */}
+      {/* OptiDark Chamber & Sensor White Balance Calibration Modal */}
       <ChamberCalibrationModal
         isOpen={isChamberModalOpen}
         onClose={() => setIsChamberModalOpen(false)}

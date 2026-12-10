@@ -56,7 +56,7 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
         {/* Header */}
         <div className="p-5 border-b border-slate-200 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Sliders className="w-4 h-4 text-emerald-600" />
+            <Sliders className="w-4 h-4 text-brand-600" />
             <h3 className="text-base font-bold text-slate-900">Computer Vision Calibration</h3>
           </div>
           <button
@@ -79,15 +79,15 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => applyPreset('default')}
-                className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-medium text-slate-700 hover:bg-emerald-50/50 transition-colors"
+                className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 hover:border-brand-500 text-xs font-medium text-slate-700 hover:bg-brand-50/70 transition-colors"
               >
-                <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                <Sparkles className="w-3.5 h-3.5 text-brand-600" />
                 <span>Default Balanced</span>
               </button>
               <button
                 type="button"
                 onClick={() => applyPreset('sun')}
-                className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-medium text-slate-700 hover:bg-emerald-50/50 transition-colors"
+                className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 hover:border-brand-500 text-xs font-medium text-slate-700 hover:bg-brand-50/70 transition-colors"
               >
                 <Sun className="w-3.5 h-3.5 text-amber-500" />
                 <span>Direct Sunlight</span>
@@ -95,7 +95,7 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => applyPreset('shade')}
-                className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-medium text-slate-700 hover:bg-emerald-50/50 transition-colors"
+                className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 hover:border-brand-500 text-xs font-medium text-slate-700 hover:bg-brand-50/70 transition-colors"
               >
                 <Cloud className="w-3.5 h-3.5 text-blue-500" />
                 <span>Canopy Shade</span>
@@ -103,7 +103,7 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => applyPreset('woody')}
-                className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-medium text-slate-700 hover:bg-emerald-50/50 transition-colors"
+                className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 hover:border-brand-500 text-xs font-medium text-slate-700 hover:bg-brand-50/70 transition-colors"
               >
                 <Layers className="w-3.5 h-3.5 text-orange-600" />
                 <span>Woody Late-Season</span>
@@ -131,7 +131,7 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
                 step="0.05"
                 value={config.sensitivity}
                 onChange={(e) => onChangeConfig({ ...config, sensitivity: parseFloat(e.target.value) })}
-                className="w-full accent-emerald-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                className="w-full accent-brand-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
               />
               <p className="text-[11px] text-slate-500 mt-1">
                 Higher sensitivity detects lighter olive/tan flecks; lower ignores blade cut shadows.
@@ -150,7 +150,7 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
                 step="1"
                 value={config.lumaDarknessCutoff}
                 onChange={(e) => onChangeConfig({ ...config, lumaDarknessCutoff: parseInt(e.target.value, 10) })}
-                className="w-full accent-emerald-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                className="w-full accent-brand-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
               />
               <p className="text-[11px] text-slate-500 mt-1">
                 CIELAB L* threshold below which xylem tissue is evaluated as necrotic staining.
@@ -169,7 +169,7 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
                 step="1"
                 value={config.minSaturation}
                 onChange={(e) => onChangeConfig({ ...config, minSaturation: parseInt(e.target.value, 10) })}
-                className="w-full accent-emerald-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                className="w-full accent-brand-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
               />
               <p className="text-[11px] text-slate-500 mt-1">
                 Filters out clean creamy-white/ivory healthy pith and xylem.
@@ -199,7 +199,7 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
                 step="0.01"
                 value={config.xylemInnerRatio}
                 onChange={(e) => onChangeConfig({ ...config, xylemInnerRatio: parseFloat(e.target.value) })}
-                className="w-full accent-emerald-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                className="w-full accent-brand-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
               />
               <p className="text-[11px] text-slate-500 mt-1">
                 Protects the central non-vascular pith from skewing the Xylem Browning Index.
@@ -220,7 +220,7 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
                 step="0.01"
                 value={config.xylemOuterRatio}
                 onChange={(e) => onChangeConfig({ ...config, xylemOuterRatio: parseFloat(e.target.value) })}
-                className="w-full accent-emerald-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                className="w-full accent-brand-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
               />
               <p className="text-[11px] text-slate-500 mt-1">
                 Excludes the outermost pigmented bark / periderm layer.
@@ -248,7 +248,7 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
                     referenceDiameterMm: !isNaN(val) && val > 0 ? val : undefined
                   });
                 }}
-                className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 text-xs text-slate-900 font-mono"
+                className="w-full px-3 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600 text-xs text-slate-900 font-mono"
               />
               <p className="text-[11px] text-slate-500 mt-1">
                 Leave blank to compute assumed-scale estimates (14.0 mm baseline), or enter caliper/collet diameter for calibrated mm² area.
@@ -270,7 +270,7 @@ export const CalibrationDrawer: React.FC<CalibrationDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition-colors"
+            className="px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold transition-colors"
           >
             Apply & Close
           </button>
