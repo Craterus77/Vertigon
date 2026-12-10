@@ -180,6 +180,8 @@ export default function App() {
             onSaveToSurvey={handleSaveToSurvey}
             isAiReady={isAiReady}
             inspectedSample={inspectedSample}
+            sensorProfile={sensorProfile}
+            onSaveSensorProfile={handleSaveSensorProfile}
           />
         )}
 
@@ -190,6 +192,7 @@ export default function App() {
             onClearSamples={handleClearSamples}
             onSelectSampleForInspection={handleSelectSampleForInspection}
             onExportCsv={handleExportCsv}
+            sensorProfile={sensorProfile}
           />
         )}
 

@@ -20,7 +20,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 lg:gap-6">
         {/* Zone 1: Single text element wordmark */}
         <div className="flex items-center gap-3 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center text-white shadow-sm">
@@ -32,7 +32,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         {/* Zone 2: 4 concise single-line nav links */}
-        <nav className="hidden md:flex items-center gap-8 text-sm font-medium">
+        <nav className="hidden md:flex items-center gap-5 lg:gap-6 xl:gap-8 text-sm font-medium min-w-0">
           <button
             type="button"
             onClick={() => onSelectTab('inspector')}
@@ -80,12 +80,12 @@ export const TopBar: React.FC<TopBarProps> = ({
         </nav>
 
         {/* Zone 3: 1 primary action */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 lg:gap-3 shrink-0">
           {onOpenChamberModal && (
             <button
               type="button"
               onClick={onOpenChamberModal}
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors whitespace-nowrap"
+              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors whitespace-nowrap"
             >
               <Box className="w-3.5 h-3.5 text-emerald-600" />
               <span>OptiDark Chamber (5200K)</span>
@@ -103,9 +103,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           )}
 
-          <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-800">
+          {/* Status badge: full label only on very wide screens, icon-only otherwise */}
+          <div
+            title={isAiReady ? 'Gemini 3.8 Pathology Active' : 'Edge CV Mode Active'}
+            aria-label={isAiReady ? 'Gemini 3.8 Pathology Active' : 'Edge CV Mode Active'}
+            className="hidden sm:flex items-center gap-1.5 p-1.5 2xl:px-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-800 whitespace-nowrap"
+          >
             <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-            <span>{isAiReady ? 'Gemini 3.8 Pathology Active' : 'Edge CV Mode Active'}</span>
+            <span className="hidden 2xl:inline">{isAiReady ? 'Gemini 3.8 Pathology Active' : 'Edge CV Mode Active'}</span>
           </div>
         </div>
       </div>

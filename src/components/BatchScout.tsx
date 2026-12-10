@@ -13,6 +13,7 @@ import {
   Filter
 } from 'lucide-react';
 import { StemSampleRecord } from '../types/stem';
+import { PhoneSensorProfile, getAppliedSensorProfile } from '../types/chamber';
 import { CottonCvProcessor, DEFAULT_CALIBRATION } from '../utils/stemCvEngine';
 import { getPresetStemSamples } from '../data/presetSamples';
 
@@ -22,6 +23,7 @@ interface BatchScoutProps {
   onClearSamples: () => void;
   onSelectSampleForInspection: (sample: StemSampleRecord) => void;
   onExportCsv: () => void;
+  sensorProfile: PhoneSensorProfile;
 }
 
 export const BatchScout: React.FC<BatchScoutProps> = ({
@@ -29,7 +31,8 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
   onAddSamples,
   onClearSamples,
   onSelectSampleForInspection,
-  onExportCsv
+  onExportCsv,
+  sensorProfile
 }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -119,7 +122,11 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
           img.src = dataUrl;
         });
 
-        const { metrics, masks, colorAnalysis } = await CottonCvProcessor.analyzeImage(img, DEFAULT_CALIBRATION);
+        const { metrics, masks, colorAnalysis } = await CottonCvProcessor.analyzeImage(
+          img,
+          DEFAULT_CALIBRATION,
+          getAppliedSensorProfile(sensorProfile)
+        );
 
         newRecords.push({
           id: `batch-${Date.now()}-${i}`,
