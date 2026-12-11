@@ -113,7 +113,12 @@ export default function App() {
       },
       (err) => {
         console.error('Central database subscription error:', err);
-        setCloudNotice('Unable to sync central database right now. Local photos remain saved on your device.');
+        const permissionDenied = /permission/i.test(err.message || '');
+        setCloudNotice(
+          permissionDenied
+            ? 'Your account is awaiting approval for the shared database. Local photos remain saved on your device.'
+            : 'Unable to sync central database right now. Local photos remain saved on your device.'
+        );
       },
       60
     );

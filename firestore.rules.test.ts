@@ -136,5 +136,34 @@ export const DIRTY_DOZEN_SECURITY_CASES: AdversarialSecurityCase[] = [
     authContext: { uid: 'scout-1', email: 'scout1@example.com', email_verified: true },
     payload: { sampleId: 'nonexistent-parent', ownerId: 'scout-1', mimeType: 'image/jpeg' },
     enforcedByRule: 'existsAfter(/databases/$(database)/documents/stemSamples/$(sampleId)) && getAfter(...).data.ownerId == request.auth.uid'
+  },
+  {
+    id: 13,
+    name: 'Unapproved User Listing Shared Samples',
+    collectionPath: 'stemSamples',
+    operation: 'list',
+    expectedOutcome: 'PERMISSION_DENIED',
+    authContext: { uid: 'stranger-1', email: 'stranger@example.com', email_verified: true },
+    enforcedByRule: "allow list -> ownerId == uid || isAdmin() || (visibility == 'central' && isMember())"
+  },
+  {
+    id: 14,
+    name: 'Unapproved User Uploading a Shared Sample',
+    collectionPath: 'stemSamples/sample-stranger-1',
+    operation: 'create',
+    expectedOutcome: 'PERMISSION_DENIED',
+    authContext: { uid: 'stranger-1', email: 'stranger@example.com', email_verified: true },
+    payload: { id: 'sample-stranger-1', ownerId: 'stranger-1', visibility: 'central' },
+    enforcedByRule: "incoming().visibility == 'private' || canUseShared()"
+  },
+  {
+    id: 15,
+    name: 'Self-Granted Membership',
+    collectionPath: 'members/scout-1',
+    operation: 'create',
+    expectedOutcome: 'PERMISSION_DENIED',
+    authContext: { uid: 'scout-1', email: 'scout1@example.com', email_verified: true },
+    payload: { grantedAt: '__request_time__', grantedBy: 'scout-1' },
+    enforcedByRule: 'allow create: if isAdmin() && ...'
   }
 ];

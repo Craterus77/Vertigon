@@ -29,6 +29,16 @@ service cloud.firestore {
       );
     }
 
+    // Approved members are granted by an admin via /members/{uid}. Only admins and
+    // approved members can see or contribute to the shared (central) repository.
+    function isMember() {
+      return isVerified() && exists(/databases/$(database)/documents/members/$(request.auth.uid));
+    }
+
+    function canUseShared() {
+      return isAdmin() || isMember();
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -140,6 +150,25 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // Collection: /members/{userId} (Admin-approved access to shared samples)
+    // -------------------------------------------------------------------------
+    match /members/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(userId)
+        && incoming().keys().hasAll(['grantedAt', 'grantedBy'])
+        && incoming().keys().hasOnly(['grantedAt', 'grantedBy', 'note'])
+        && incoming().grantedAt == request.time
+        && incoming().grantedBy == request.auth.uid
+        && (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 200));
+
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
     // Collection: /users/{userId} (PII-isolated private user profiles)
     // -------------------------------------------------------------------------
     match /users/{userId} {
@@ -178,17 +207,24 @@ service cloud.firestore {
     // Collection: /stemSamples/{sampleId} (Centralized stem photo survey records)
     // -------------------------------------------------------------------------
     match /stemSamples/{sampleId} {
-      allow get: if isSignedIn()
+      // Owners always see their own samples; shared (central) samples are visible
+      // only to admins and approved members.
+      allow get: if isVerified()
         && isValidId(sampleId)
-        && (existing().visibility == 'central' || existing().ownerId == request.auth.uid || isAdmin());
+        && (existing().ownerId == request.auth.uid
+          || isAdmin()
+          || (existing().visibility == 'central' && isMember()));
 
-      allow list: if isSignedIn()
-        && (existing().visibility == 'central' || existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified()
+        && (existing().ownerId == request.auth.uid
+          || isAdmin()
+          || (existing().visibility == 'central' && isMember()));
 
       allow create: if isVerified()
         && isValidId(sampleId)
         && isValidStemSample(incoming(), sampleId)
         && incoming().ownerId == request.auth.uid
+        && (incoming().visibility == 'private' || canUseShared())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (!incoming().hasFullPhoto || existsAfter(/databases/$(database)/documents/stemSamples/$(sampleId)/media/photo));
@@ -200,6 +236,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (incoming().visibility == 'private' || canUseShared())
         && (
           // Tier 1: Admin curation
           isAdmin() ||
@@ -219,14 +256,14 @@ service cloud.firestore {
       // Subcollection: /stemSamples/{sampleId}/media/{mediaId} (Master Gate)
       // -----------------------------------------------------------------------
       match /media/{mediaId} {
-        allow get: if isSignedIn()
+        allow get: if isVerified()
           && isValidId(sampleId)
           && isValidId(mediaId)
           && exists(/databases/$(database)/documents/stemSamples/$(sampleId))
           && (
-            parentSampleData(sampleId).visibility == 'central'
-            || parentSampleData(sampleId).ownerId == request.auth.uid
+            parentSampleData(sampleId).ownerId == request.auth.uid
             || isAdmin()
+            || (parentSampleData(sampleId).visibility == 'central' && isMember())
           );
 
         allow list: if false;
@@ -238,7 +275,8 @@ service cloud.firestore {
           && isValidStemSampleMedia(incoming(), sampleId)
           && incoming().createdAt == request.time
           && existsAfter(/databases/$(database)/documents/stemSamples/$(sampleId))
-          && getAfter(/databases/$(database)/documents/stemSamples/$(sampleId)).data.ownerId == request.auth.uid;
+          && getAfter(/databases/$(database)/documents/stemSamples/$(sampleId)).data.ownerId == request.auth.uid
+          && getAfter(/databases/$(database)/documents/stemSamples/$(sampleId)).data.hasFullPhoto == true;
 
         allow update: if false;
 
