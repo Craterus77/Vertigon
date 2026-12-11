@@ -8,7 +8,8 @@
 5. **Master Gate & Atomicity**: Every `/stemSamples/{sampleId}/media/{mediaId}` document requires the parent `/stemSamples/{sampleId}` document to exist (via `getAfter` on create, `get` on read/delete) and match `ownerId` / `visibility`.
 6. **Strict Schema & Size Caps**: Every string field enforces explicit `.size()` bounds matching `firebase-blueprint.json`, and every write validates exact allowed keys via `hasAll` + `hasOnly` (on create) and `affectedKeys().hasOnly(...)` (on update).
 7. **No Self-Assigned Admin**: Users creating `/users/{userId}` must set `role == 'scout'`; `/admins/{userId}` is completely locked against client writes.
-8. **Secure List Queries**: `allow list` on `/stemSamples` explicitly evaluates `resource.data.visibility == 'central' || resource.data.ownerId == request.auth.uid || isAdmin()`.
+8. **Secure List Queries**: `allow list` on `/stemSamples` explicitly evaluates `resource.data.ownerId == request.auth.uid || isAdmin() || (resource.data.visibility == 'central' && isMember())`.
+9. **Approved Members Only for Shared Data**: Central (shared) samples and their photos are readable only by admins and approved members (a `/members/{uid}` document created by an admin). Reads require a verified email. Only admins and approved members can create or switch a sample to `central`; anyone verified can still keep `private` samples of their own.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (All Must Return PERMISSION_DENIED)
 1. **Shadow Field Injection on Sample Create**: Valid `StemSample` payload + extra ghost field `"isVerified": true`.
@@ -23,3 +24,7 @@
 10. **Immutable Field Mutation**: Owner updating `ownerId` or `createdAt` on an existing `/stemSamples/sample-1`.
 11. **Value Poisoning on Allowed Update Key**: Owner updating `"notes"` to a boolean or a 2,000-character string (`> 1000` limit).
 12. **Orphaned Media Upload**: Creating `/stemSamples/nonexistent-parent/media/photo` when the parent sample document does not exist or belongs to someone else.
+
+13. **Unapproved Shared Read**: Verified user with no `/members/{uid}` document attempting `list` on `/stemSamples` where `visibility == 'central'`.
+14. **Unapproved Shared Upload**: Verified user with no `/members/{uid}` document creating `/stemSamples/sample-3` with `visibility: 'central'`.
+15. **Self-Granted Membership**: Non-admin user creating `/members/{own-uid}`.

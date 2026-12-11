@@ -28,13 +28,19 @@ printf '%s' 'YOUR_GEMINI_API_KEY' | gcloud secrets create gemini-api-key --data-
 
 To rotate it later: `printf '%s' 'NEW_KEY' | gcloud secrets versions add gemini-api-key --data-file=-`, then redeploy (or deploy a new revision) so the service picks up `latest`.
 
-Give the Cloud Run runtime service account read access. By default this is the Compute Engine default service account:
+Give the Cloud Run runtime service account read access to the secret, and read access to Firestore. The server uses Firestore to check `admins/{uid}` and `members/{uid}` before it allows an analysis. By default the runtime account is the Compute Engine default service account:
 
 ```sh
 PROJECT_NUMBER=$(gcloud projects describe $PROJECT_ID --format='value(projectNumber)')
+RUNTIME_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+
 gcloud secrets add-iam-policy-binding gemini-api-key \
-  --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
+  --member="serviceAccount:${RUNTIME_SA}" \
   --role="roles/secretmanager.secretAccessor"
+
+gcloud projects add-iam-policy-binding $PROJECT_ID \
+  --member="serviceAccount:${RUNTIME_SA}" \
+  --role="roles/datastore.viewer"
 ```
 
 ## 2. Deploy
@@ -47,8 +53,13 @@ gcloud run deploy $SERVICE \
   --region $REGION \
   --allow-unauthenticated \
   --set-secrets GEMINI_API_KEY=gemini-api-key:latest \
+  --set-env-vars "^@^ADMIN_EMAILS=you@example.com" \
   --memory 512Mi
 ```
+
+The other settings in `.env.example` have sensible defaults: `REQUIRE_APPROVED_MEMBER` (true), `ANALYZE_RATE_PER_MINUTE` (10), `ANALYZE_RATE_PER_DAY` (200), `API_RATE_PER_IP_15_MIN` (300), `MAX_IMAGE_BYTES` (6 MB) and `GEMINI_TIMEOUT_MS` (60000). Override any of them with `--set-env-vars` or `--update-env-vars`. The `^@^` prefix changes the list separator so that a comma-separated `ADMIN_EMAILS` value works.
+
+The rate limits are held in memory in each container instance. If Cloud Run scales to several instances, each one keeps its own count, so the real limit rises with the instance count. Add `--max-instances 2` (or similar) if you want a firm cap.
 
 `--source .` sends the folder to Cloud Build, which builds the Dockerfile. When it finishes, gcloud prints the service URL (ending in `.run.app`).
 
@@ -84,5 +95,5 @@ docker build -t vert . && docker run -p 8080:8080 -e GEMINI_API_KEY=... vert
 
 ## Known risks before going public
 
-- `/api/analyze-stem` has no authentication or rate limit, so anyone with the URL can spend Gemini quota. Consider verifying the Firebase ID token on that route, and set a budget alert on the project.
-- Firestore rules hard-code an admin email. Review `firestore.rules` before launch and deploy rules separately with the Firebase CLI.
+- Set a budget alert on the Google Cloud project as a backstop on Gemini spend.
+- Firestore rules are not deployed by this container. Review `firestore.rules` and deploy them separately with the Firebase CLI.

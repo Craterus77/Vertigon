@@ -1,18 +1,185 @@
-import express from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import helmet from 'helmet';
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
+import { initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth, DecodedIdToken } from 'firebase-admin/auth';
+import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
-const port = parseInt(process.env.PORT || '3000', 10);
+// -----------------------------------------------------------------------------
+// Configuration (all limits can be tuned through environment variables)
+// -----------------------------------------------------------------------------
+function envInt(name: string, fallback: number): number {
+  const parsed = parseInt(process.env[name] || '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
 
-app.use(express.json({ limit: '25mb' }));
+const port = envInt('PORT', 3000);
+const ANALYZE_PER_MINUTE = envInt('ANALYZE_RATE_PER_MINUTE', 10);
+const ANALYZE_PER_DAY = envInt('ANALYZE_RATE_PER_DAY', 200);
+const API_PER_IP_PER_15_MIN = envInt('API_RATE_PER_IP_15_MIN', 300);
+const MAX_IMAGE_BYTES = envInt('MAX_IMAGE_BYTES', 6 * 1024 * 1024);
+const GEMINI_TIMEOUT_MS = envInt('GEMINI_TIMEOUT_MS', 60_000);
+// Only approved members (or admins) may use the Gemini endpoint unless explicitly switched off.
+const REQUIRE_APPROVED_MEMBER = process.env.REQUIRE_APPROVED_MEMBER !== 'false';
+const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
+  .split(',')
+  .map((e) => e.trim().toLowerCase())
+  .filter(Boolean);
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const GEMINI_MODEL = 'gemini-3.8-flash';
+
+const firebaseConfig = JSON.parse(
+  fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8')
+) as { projectId: string; firestoreDatabaseId?: string };
+
+// firebase-admin verifies ID tokens with Google's public certificates, so only the project ID
+// is needed for auth. The membership lookup uses Application Default Credentials (the Cloud Run
+// service account), which needs read access to Firestore in this project.
+const adminApp = initializeAdminApp({ projectId: firebaseConfig.projectId });
+const adminAuth = getAdminAuth(adminApp);
+const adminDb = firebaseConfig.firestoreDatabaseId
+  ? getAdminFirestore(adminApp, firebaseConfig.firestoreDatabaseId)
+  : getAdminFirestore(adminApp);
+
+const geminiApiKey = process.env.GEMINI_API_KEY;
+const ai = geminiApiKey
+  ? new GoogleGenAI({ apiKey: geminiApiKey, httpOptions: { timeout: GEMINI_TIMEOUT_MS } })
+  : null;
+
+type AuthedRequest = Request & { user?: DecodedIdToken };
+
+// Membership lookups are cached briefly so each analysis does not cost two Firestore reads.
+const membershipCache = new Map<string, { approved: boolean; expires: number }>();
+const MEMBERSHIP_CACHE_MS = 5 * 60 * 1000;
+
+async function isApprovedMember(token: DecodedIdToken): Promise<boolean> {
+  if (token.email && ADMIN_EMAILS.includes(token.email.toLowerCase())) return true;
+
+  const cached = membershipCache.get(token.uid);
+  if (cached && cached.expires > Date.now()) return cached.approved;
+
+  const [adminSnap, memberSnap] = await Promise.all([
+    adminDb.doc(`admins/${token.uid}`).get(),
+    adminDb.doc(`members/${token.uid}`).get()
+  ]);
+  const approved = adminSnap.exists || memberSnap.exists;
+  membershipCache.set(token.uid, { approved, expires: Date.now() + MEMBERSHIP_CACHE_MS });
+  return approved;
+}
+
+async function requireApprovedUser(req: AuthedRequest, res: Response, next: NextFunction) {
+  const header = req.headers.authorization || '';
+  const match = header.match(/^Bearer (.+)$/);
+  if (!match) {
+    return res.status(401).json({ error: 'Sign in to run AI analysis.' });
+  }
+
+  let token: DecodedIdToken;
+  try {
+    token = await adminAuth.verifyIdToken(match[1]);
+  } catch {
+    return res.status(401).json({ error: 'Your sign-in has expired. Please sign in again.' });
+  }
+
+  if (!token.email_verified) {
+    return res.status(403).json({ error: 'Verify your email address before running AI analysis.' });
+  }
+
+  if (REQUIRE_APPROVED_MEMBER) {
+    try {
+      if (!(await isApprovedMember(token))) {
+        return res.status(403).json({
+          error: 'Your account is waiting for approval. Ask the administrator to approve it.'
+        });
+      }
+    } catch (err) {
+      console.error('Membership lookup failed:', err);
+      return res.status(503).json({ error: 'Unable to check account approval right now.' });
+    }
+  }
+
+  req.user = token;
+  next();
+}
+
+function clampText(value: unknown, maxLen: number, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maxLen);
+  return cleaned || fallback;
+}
+
+function clampMetric(value: unknown, min: number, max: number): number | null {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.min(max, Math.max(min, n));
+}
+
+// -----------------------------------------------------------------------------
+// App and middleware
+// -----------------------------------------------------------------------------
+const app = express();
+app.disable('x-powered-by');
+// Cloud Run sits behind one Google front-end proxy; this lets rate limits see the real client IP.
+app.set('trust proxy', 1);
+
+app.use(
+  helmet({
+    // The Vite SPA, Firebase Auth popups and Google sign-in need a tailored CSP; left off for now.
+    contentSecurityPolicy: false,
+    // Firebase signInWithPopup needs to talk to its popup window.
+    crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+    crossOriginEmbedderPolicy: false
+  })
+);
+
+// JSON bodies are parsed per route. The analysis route parses its (large) body only after
+// the caller's sign-in has been checked, so strangers cannot make the server read big uploads.
+// Base64 inflates images by about a third, so allow headroom over MAX_IMAGE_BYTES.
+const analyzeJsonParser = express.json({ limit: Math.ceil(MAX_IMAGE_BYTES * 1.4) + 64 * 1024 });
+
+// Broad per-IP limit on every API route.
+app.use(
+  '/api',
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: API_PER_IP_PER_15_MIN,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many requests. Please wait a few minutes and try again.' }
+  })
+);
+
+// Per-user limits for the Gemini endpoint (applied after the sign-in check).
+// Note: counts are held in memory per server instance. If Cloud Run scales past one
+// instance, the effective limit is multiplied by the instance count; cap max instances
+// or move to a shared store if that matters.
+const userKey = (req: Request) => (req as AuthedRequest).user?.uid || ipKeyGenerator(req.ip || '');
+const analyzePerMinute = rateLimit({
+  windowMs: 60 * 1000,
+  limit: ANALYZE_PER_MINUTE,
+  keyGenerator: userKey,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'You are running analyses too quickly. Please wait a minute.' }
+});
+const analyzePerDay = rateLimit({
+  windowMs: 24 * 60 * 60 * 1000,
+  limit: ANALYZE_PER_DAY,
+  keyGenerator: userKey,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Daily AI analysis limit reached. It resets within 24 hours.' }
+});
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {
@@ -24,36 +191,62 @@ app.get('/api/health', (req, res) => {
 });
 
 // Stem multimodal pathological AI analysis endpoint
-app.post('/api/analyze-stem', async (req, res) => {
+app.post('/api/analyze-stem', requireApprovedUser, analyzePerMinute, analyzePerDay, analyzeJsonParser, async (req: AuthedRequest, res) => {
   try {
-    const { imageBase64, mimeType = 'image/jpeg', metadata = {}, cvMetrics } = req.body;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const { imageBase64 } = body;
+    const rawMetadata = body.metadata && typeof body.metadata === 'object' ? body.metadata : {};
+    const rawMetrics = body.cvMetrics && typeof body.cvMetrics === 'object' ? body.cvMetrics : null;
+    const mimeType = typeof body.mimeType === 'string' ? body.mimeType : 'image/jpeg';
 
-    if (!imageBase64) {
+    if (typeof imageBase64 !== 'string' || imageBase64.length === 0) {
       return res.status(400).json({ error: 'Image base64 data is required.' });
+    }
+    if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+      return res.status(400).json({ error: 'Only JPEG, PNG or WebP images can be analysed.' });
     }
 
     // Clean base64 string if data URL prefix was included
-    const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '');
+    const cleanBase64 = imageBase64.replace(/^data:image\/[\w.+-]+;base64,/, '');
+    if (!/^[A-Za-z0-9+/=\s]+$/.test(cleanBase64)) {
+      return res.status(400).json({ error: 'Image data is not valid base64.' });
+    }
+    const approxBytes = Math.floor((cleanBase64.replace(/\s/g, '').length * 3) / 4);
+    if (approxBytes > MAX_IMAGE_BYTES) {
+      return res.status(413).json({ error: 'Image is too large. Please use a smaller photo.' });
+    }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
+    if (!ai) {
       return res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured on the server. Please add your API key in environment or secrets.',
+        error: 'AI analysis is not configured on the server.',
         offlineMode: true
       });
     }
 
-    const ai = new GoogleGenAI({});
+    // User-supplied text is clamped before it reaches the prompt.
+    const metadata = {
+      fieldId: clampText(rawMetadata.fieldId, 120, 'Unspecified'),
+      cultivar: clampText(rawMetadata.cultivar, 120, 'Unspecified'),
+      cutHeight: clampText(rawMetadata.cutHeight, 120, 'Cotyledonary node (2-3 cm above soil)'),
+      growthStage: clampText(rawMetadata.growthStage, 120, 'Peak Boll Fill')
+    };
+    const cvMetrics = rawMetrics
+      ? {
+          browningPercentage: clampMetric(rawMetrics.browningPercentage, 0, 100),
+          severityGrade: clampMetric(rawMetrics.severityGrade, 0, 5),
+          pithInvasionRatio: clampMetric(rawMetrics.pithInvasionRatio, 0, 1)
+        }
+      : null;
 
     const promptText = `
 You are a senior cotton plant pathologist and agricultural diagnostic specialist specializing in cotton (Gossypium hirsutum) vascular wilt diseases.
 Analyze this cross-section stem cut of a cotton plant.
 
 Context provided by the field scout:
-- Field ID: ${metadata.fieldId || 'Unspecified'}
-- Cultivar: ${metadata.cultivar || 'Unspecified'}
-- Sampling Cut Location: ${metadata.cutHeight || 'Cotyledonary node (2-3 cm above soil)'}
-- Growth Stage: ${metadata.growthStage || 'Peak Boll Fill'}
+- Field ID: ${metadata.fieldId}
+- Cultivar: ${metadata.cultivar}
+- Sampling Cut Location: ${metadata.cutHeight}
+- Growth Stage: ${metadata.growthStage}
 - Client-Side Computer Vision preliminary estimate:
   ${cvMetrics ? `VBI: ${cvMetrics.browningPercentage}%, Grade: ${cvMetrics.severityGrade}, Pith Invasion Ratio: ${cvMetrics.pithInvasionRatio}` : 'None provided'}
 
@@ -83,11 +276,11 @@ Provide a comprehensive, objective diagnostic report formatted strictly to the J
 `;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: GEMINI_MODEL,
       contents: [
         {
           inlineData: {
-            mimeType: mimeType || 'image/jpeg',
+            mimeType,
             data: cleanBase64
           }
         },
@@ -171,10 +364,10 @@ Provide a comprehensive, objective diagnostic report formatted strictly to the J
     const parsed = JSON.parse(response.text || '{}');
     return res.json(parsed);
   } catch (error: any) {
+    // Full detail stays in server logs; the browser gets a generic message.
     console.error('Stem AI Analysis error:', error);
-    return res.status(500).json({
-      error: error.message || 'Failed to analyze stem image',
-      details: error.toString()
+    return res.status(502).json({
+      error: 'AI analysis failed. Please try again shortly.'
     });
   }
 });
