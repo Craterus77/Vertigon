@@ -34,6 +34,7 @@ import { CottonCvProcessor, DEFAULT_CALIBRATION } from '../utils/stemCvEngine';
 import { getPresetStemSamples, PresetStemSample } from '../data/presetSamples';
 import {
   buildStemPhotoFilename,
+  compressPhotoForCentralDb,
   savePhotoToLocalDrive,
   savePhotoToPhoneGallery,
   supportsLocalDirectoryPicker
@@ -339,6 +340,10 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
   // Call Server-side Gemini Multimodal Pathologist
   const handleRunAiDiagnosis = async () => {
     if (!currentImageSrc) return;
+    if (!user) {
+      setAiError('Sign in to run AI analysis.');
+      return;
+    }
 
     setIsLoadingAi(true);
     setAiError(null);
@@ -357,6 +362,14 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
           reader.onerror = () => reject(new Error('Failed to encode stem image for AI analysis'));
           reader.readAsDataURL(blob);
         });
+      }
+
+      // Downscale before upload: keeps requests small and well under the server's size limit.
+      try {
+        const compact = await compressPhotoForCentralDb(imageDataUrl, 1600, 4_000_000);
+        imageDataUrl = compact.dataUrl;
+      } catch (compressErr) {
+        console.warn('Image downscale before AI analysis failed; sending original:', compressErr);
       }
 
       const mimeMatch = imageDataUrl.match(/^data:(image\/\w+);base64,/);
@@ -380,9 +393,17 @@ export const StemInspector: React.FC<StemInspectorProps> = ({
           : undefined
       };
 
+      if (!user) {
+        throw new Error('Sign in to run AI analysis.');
+      }
+      const idToken = await user.getIdToken();
+
       const res = await fetch('/api/analyze-stem', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
         body: JSON.stringify(payload)
       });
 
