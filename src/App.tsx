@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { TopBar } from './components/TopBar';
-import { StemInspector } from './components/StemInspector';
+import { AppHeader } from './components/AppHeader';
+import { HomeScreen, HomeDestination } from './components/HomeScreen';
+import { CheckFlow, CheckFlowMode } from './components/CheckFlow';
+import { ReferenceExamples } from './components/ReferenceExamples';
+import { AccountScreen } from './components/AccountScreen';
 import { BatchScout } from './components/BatchScout';
 import { EpidemiologyAnalytics } from './components/EpidemiologyAnalytics';
 import { FieldProtocolGuide } from './components/FieldProtocolGuide';
@@ -31,11 +34,16 @@ import {
 } from './utils/surveyStorage';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'inspector' | 'batch' | 'epidemiology' | 'protocol'>('inspector');
+  type Screen = 'home' | 'check' | 'library' | 'summary' | 'protocol' | 'examples' | 'account';
+  const [screen, setScreen] = useState<Screen>('home');
+  const [checkMode, setCheckMode] = useState<CheckFlowMode>({ kind: 'new' });
+  const [checkKey, setCheckKey] = useState(0);
+  const [returnScreen, setReturnScreen] = useState<Screen>('home');
+  const [flashMessage, setFlashMessage] = useState<string | null>(null);
+  const homeUploadRef = useRef<HTMLInputElement>(null);
   const [localSamples, setLocalSamples] = useState<StemSampleRecord[]>([]);
   const [cloudSamples, setCloudSamples] = useState<StemSampleRecord[]>([]);
   const [hasLoadedStorage, setHasLoadedStorage] = useState<boolean>(false);
-  const [inspectedSample, setInspectedSample] = useState<StemSampleRecord | null>(null);
   const [isAiReady, setIsAiReady] = useState<boolean>(true);
   const [isChamberModalOpen, setIsChamberModalOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -300,15 +308,11 @@ export default function App() {
 
   const handleClearLocalSamples = () => {
     setLocalSamples([]);
-    setInspectedSample(null);
     clearStoredSurveySamples();
   };
 
   const handleDeleteSample = async (sample: StemSampleRecord) => {
     setLocalSamples((prev) => prev.filter((s) => s.id !== sample.id));
-    if (inspectedSample?.id === sample.id) {
-      setInspectedSample(null);
-    }
 
     if (sample.cloudSynced && user) {
       try {
@@ -318,6 +322,42 @@ export default function App() {
         setCloudNotice('Only the uploader or admin can delete a photo from the Central Database.');
       }
     }
+  };
+
+  const isCalibrated = Boolean(sensorProfile.isActive && sensorProfile.source === 'camera_measured');
+
+  const goTo = (next: Screen) => {
+    setFlashMessage(null);
+    setScreen(next);
+    window.scrollTo({ top: 0 });
+  };
+
+  const openCheck = (mode: CheckFlowMode, from: Screen) => {
+    setCheckMode(mode);
+    setCheckKey((k) => k + 1);
+    setReturnScreen(from);
+    goTo('check');
+  };
+
+  const handleOpenFromHome = (destination: HomeDestination) => {
+    if (destination === 'chamber') {
+      setIsChamberModalOpen(true);
+      return;
+    }
+    goTo(destination);
+  };
+
+  const handleHomeUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      if (typeof event.target?.result === 'string') {
+        openCheck({ kind: 'new', initialImage: event.target.result, initialFilename: file.name }, 'home');
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleSelectSampleForInspection = async (sample: StemSampleRecord) => {
@@ -335,8 +375,7 @@ export default function App() {
       }
     }
 
-    setInspectedSample(enrichedSample);
-    setActiveTab('inspector');
+    openCheck({ kind: 'existing', sample: enrichedSample }, 'library');
   };
 
   const handleDownloadSamplePhotoToPhone = async (sample: StemSampleRecord) => {
@@ -428,45 +467,88 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#f8f7fc] flex flex-col font-sans text-slate-900">
-      <TopBar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        onExportSurvey={handleExportCsv}
-        onOpenChamberModal={() => setIsChamberModalOpen(true)}
-        hasBatchData={samples.length > 0}
-        sensorProfile={sensorProfile}
+      <AppHeader
+        showHome={screen !== 'home'}
+        onGoHome={() => goTo('home')}
+        onOpenAccount={() => goTo('account')}
         user={user}
-        authReady={authReady}
-        pendingSyncCount={pendingSyncSamples.length}
+        isCalibrated={isCalibrated}
         isSyncingCloud={isSyncingCloud}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
+        pendingSyncCount={pendingSyncSamples.length}
       />
 
-      {cloudNotice && (
-        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-900 text-center">
+      {cloudNotice && screen !== 'account' && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-sm text-amber-900 text-center">
           {cloudNotice}
         </div>
       )}
 
+      {flashMessage && (
+        <div className="max-w-5xl w-full mx-auto px-4 sm:px-6 pt-4">
+          <div className="px-4 py-3 rounded-xl bg-green-50 border border-green-200 text-sm font-medium text-green-900">
+            {flashMessage}
+          </div>
+        </div>
+      )}
+
+      <input ref={homeUploadRef} type="file" accept="image/*" className="hidden" onChange={handleHomeUpload} />
+
       <main className="flex-1 pb-16">
-        {activeTab === 'inspector' && (
-          <StemInspector
-            onSaveToSurvey={handleSaveToSurvey}
-            isAiReady={isAiReady}
-            inspectedSample={inspectedSample}
+        {screen === 'home' && (
+          <HomeScreen
+            user={user}
+            isCalibrated={isCalibrated}
+            isSyncingCloud={isSyncingCloud}
+            pendingSyncCount={pendingSyncSamples.length}
+            savedCount={realOrFieldSamples.length}
+            onTakePhoto={() => openCheck({ kind: 'new', openCamera: true }, 'home')}
+            onUploadPhoto={() => homeUploadRef.current?.click()}
+            onOpen={handleOpenFromHome}
+          />
+        )}
+
+        {screen === 'check' && (
+          <CheckFlow
+            key={checkKey}
+            mode={checkMode}
             sensorProfile={sensorProfile}
-            onSaveSensorProfile={handleSaveSensorProfile}
+            isCalibrated={isCalibrated}
+            onOpenChamber={() => setIsChamberModalOpen(true)}
+            isAiReady={isAiReady}
             user={user}
             onSignIn={handleSignIn}
             autoSaveLocal={autoSaveLocal}
-            onToggleAutoSaveLocal={handleToggleAutoSaveLocal}
+            onSaveToSurvey={handleSaveToSurvey}
+            onFinish={(message) => {
+              goTo('library');
+              if (message) setFlashMessage(message);
+            }}
+            onBack={() => goTo(returnScreen)}
+          />
+        )}
+
+        {screen === 'examples' && (
+          <ReferenceExamples onOpenExample={(presetId) => openCheck({ kind: 'reference', presetId }, 'examples')} />
+        )}
+
+        {screen === 'account' && (
+          <AccountScreen
+            user={user}
+            authReady={authReady}
+            isSyncingCloud={isSyncingCloud}
+            pendingSyncCount={pendingSyncSamples.length}
+            cloudNotice={cloudNotice}
+            autoSaveLocal={autoSaveLocal}
             localFolderName={localFolderName}
+            onSignIn={handleSignIn}
+            onSignOut={handleSignOut}
+            onSyncPending={handleSyncPendingToCloud}
+            onToggleAutoSaveLocal={handleToggleAutoSaveLocal}
             onPickLocalFolder={handlePickLocalFolder}
           />
         )}
 
-        {activeTab === 'batch' && (
+        {screen === 'library' && (
           <BatchScout
             samples={samples}
             onAddSamples={handleAddBatchSamples}
@@ -488,28 +570,10 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'epidemiology' && (
-          <EpidemiologyAnalytics samples={epidemiologySamples} />
-        )}
+        {screen === 'summary' && <EpidemiologyAnalytics samples={epidemiologySamples} />}
 
-        {activeTab === 'protocol' && (
-          <FieldProtocolGuide />
-        )}
+        {screen === 'protocol' && <FieldProtocolGuide />}
       </main>
-
-      {/* Footer */}
-      <footer className="border-t border-slate-200 bg-white py-6 text-xs text-slate-500">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-slate-800">Vertigon Vascular Diagnostics</span>
-            <span aria-hidden="true">·</span>
-            <span>CRDC &amp; USDA Vascular Browning Protocol</span>
-          </div>
-          <div className="flex items-center gap-4 text-slate-600">
-            <span>Central Cloud Database + Local Phone Drive Storage</span>
-          </div>
-        </div>
-      </footer>
 
       {/* Global Chamber & White Disc Calibration Modal */}
       <ChamberCalibrationModal

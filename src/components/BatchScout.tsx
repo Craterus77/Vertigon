@@ -250,23 +250,13 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
       {/* 1. Header & Batch Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">Central Photo Vault &amp; Batch Transect Surveys</h2>
-          <p className="text-xs text-slate-500 mt-1">
-            Every uploaded stem photo syncs to the central database across deployed devices and saves locally to your phone drive.
+          <h1 className="text-2xl font-extrabold text-slate-900">My stem cuts</h1>
+          <p className="text-[15px] text-slate-600 mt-1">
+            Every cut you save, newest first. Tap a cut to open it.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => handleLoadPresetsBatch()}
-            disabled={isProcessing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-brand-200 bg-brand-50 text-xs font-semibold text-brand-700 hover:bg-brand-100 shadow-2xs transition-colors"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-brand-600" />
-            <span>Process 5 Real Reference Cuts</span>
-          </button>
-
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -274,7 +264,7 @@ export const BatchScout: React.FC<BatchScoutProps> = ({
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-xs transition-colors"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>Upload Cut Photos</span>
+            <span>Upload several photos</span>
           </button>
           <input
             ref={fileInputRef}
